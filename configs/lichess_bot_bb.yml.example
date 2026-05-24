@@ -1,0 +1,88 @@
+# Конфиг для bitboard-версии PrikolEngine BB 0.2.
+# Перед запуском замени xxxxxxxx на свой токен с https://lichess.org/account/oauth/token
+token: "<your_lichess_bot_play_token_here>"
+url: "https://lichess.org/"
+
+engine:
+  dir: "/home/franix/Документы/chess-engine/"
+  name: "engine_bin"                # бинарь (новый bitboard)
+  working_dir: ""
+  protocol: "uci"
+  ponder: true                      # думать на время оппонента
+  debug: false
+
+  polyglot:
+    enabled: true
+    book:
+      standard:
+        - /home/franix/Документы/chess-engine/book.bin
+    min_weight: 1
+    selection: "weighted_random"   # weighted_random | uniform_random | best_move
+    max_depth: 16                  # уход из книги после 16 полу-ходов
+    normalization: "none"
+
+  draw_or_resign:
+    resign_enabled: true
+    resign_score: -1000
+    resign_moves: 4
+    offer_draw_enabled: true
+    offer_draw_score: 10
+    offer_draw_moves: 8
+    offer_draw_pieces: 10
+
+  online_moves:
+    chessdb_book:        { enabled: false }
+    lichess_cloud_analysis: { enabled: false }
+    lichess_opening_explorer: { enabled: false }
+    online_egtb:         { enabled: false }
+
+  lichess_bot_tbs:
+    syzygy:   { enabled: false }
+    gaviota:  { enabled: false }
+
+  # наш движок не объявляет UCI-опций, оставляем пусто
+
+abort_time: 20
+fake_think_time: false
+move_overhead: 1000
+max_takebacks_accepted: 0
+quit_after_all_games_finish: false
+
+correspondence:
+  move_time: 60
+  checkin_period: 600
+  disconnect_time: 300
+  ponder: false
+
+challenge:
+  concurrency: 1
+  sort_by: "best"
+  preference: "none"
+  accept_bot: true
+  only_bot: false
+  max_increment: 60
+  min_increment: 0
+  max_base: 600
+  min_base: 30
+  max_days: 14
+  min_days: 1
+  variants:
+    - standard
+  time_controls:
+    - bullet
+    - blitz
+    - rapid
+    - classical
+    - correspondence
+  modes:
+    - casual
+    - rated
+
+greeting:
+  hello: "Привет! Я PrikolEngine BB — самописный bitboard-движок. gl hf!"
+  goodbye: "gg!"
+  hello_spectators: "PrikolEngine BB — самописный движок на C++."
+  goodbye_spectators: "thx for watching"
+
+pgn_directory: "game_records/bb"
+pgn_file_grouping: "opponent"

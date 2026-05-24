@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>PrikolEngine — live match</title>
+<style>
+    :root { color-scheme: dark; }
+    body {
+        background: #1c1d22; color: #ddd;
+        font-family: -apple-system, system-ui, sans-serif;
+        margin: 0; padding: 24px;
+        display: flex; gap: 32px; flex-wrap: wrap; justify-content: center;
+    }
+    h1 { margin: 0 0 10px; font-weight: 500; }
+    .board-wrap { display: flex; flex-direction: column; gap: 10px; }
+    #board { width: 520px; height: 520px; user-select: none; }
+    .light { fill: #ead7b6; }
+    .dark { fill: #a67b52; }
+    .last-from { fill: #fff59d !important; }
+    .last-to { fill: #ffd54f !important; }
+    .piece { pointer-events: none; }
+    .meta { font-size: 14px; color: #bbb; line-height: 1.5; }
+    .meta strong { color: #fff; }
+    .panel {
+        width: 340px; max-height: 520px;
+        background: #25272e; border-radius: 8px;
+        padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .score {
+        background: #15171c; padding: 10px; border-radius: 6px;
+        font-size: 16px; line-height: 1.7;
+    }
+    .score .nums { font-size: 28px; font-weight: 600; color: #fff; }
+    .progress {
+        width: 100%; height: 14px; background: #15171c; border-radius: 7px;
+        overflow: hidden; display: flex;
+    }
+    .bar-w { background: #4caf50; }
+    .bar-d { background: #999; }
+    .bar-l { background: #f44336; }
+    .elo { font-size: 18px; color: #f6e58d; }
+    .log {
+        flex: 1; overflow-y: auto;
+        background: #15171c; padding: 8px;
+        border-radius: 4px;
+        font-family: ui-monospace, monospace; font-size: 12px;
+        line-height: 1.5; color: #aaa;
+    }
+    .log .win { color: #6cf080; }
+    .log .loss { color: #f06060; }
+    .log .draw { color: #c0c0c0; }
+    .badge {
+        display: inline-block; padding: 2px 6px; border-radius: 3px;
+        background: #444; color: #fff; font-size: 11px; margin-right: 4px;
+    }
+    .badge.us { background: #2e7d32; }
+    .badge.opp { background: #6a1b9a; }
+    #status { font-size: 13px; color: #888; }
+</style>
+</head>
+<body>
+
+<div class="board-wrap">
+    <h1 id="title">🤖 live match</h1>
+    <svg id="board" viewBox="0 0 8 8"></svg>
+    <div class="meta">
+        <div><span class="badge" id="white-badge">·</span><strong id="white-name">—</strong> (белые)</div>
+        <div><span class="badge" id="black-badge">·</span><strong id="black-name">—</strong> (чёрные)</div>
+        <div>Игра <strong id="game-idx">0</strong> из <strong id="games-total">0</strong>,
+             <strong id="movetime">—</strong></div>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="score">
+        <span id="us-label-1">Us</span>: <span class="nums" id="us-score">0 — 0 — 0</span><br>
+        <span class="elo" id="elo-est">Δ = ? Эло</span>
+    </div>
+    <div class="progress">
+        <div class="bar-w" id="bar-w" style="width:33%"></div>
+        <div class="bar-d" id="bar-d" style="width:33%"></div>
+        <div class="bar-l" id="bar-l" style="width:34%"></div>
+    </div>
+    <div id="status">подключение…</div>
+    <div class="log" id="log"></div>
+</div>
+
+<script>
+const PIECE_GLYPHS = {
+    K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
+    k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟',
+};
+
+const board = document.getElementById('board');
+const logEl = document.getElementById('log');
+const statusEl = document.getElementById('status');
+
+function parseFen(fen) {
+    const sq = Array(64).fill(null);
+    const rows = fen.split(' ')[0].split('/');
+    for (let r = 0; r < 8; r++) {
+        let f = 0;
+        for (const c of rows[r]) {
+            if (/\d/.test(c)) f += parseInt(c, 10);
+            else { sq[(7 - r) * 8 + f] = c; f++; }
+        }
+    }
+    return sq;
+}
+
+function render(state) {
+    const sq = parseFen(state.fen);
+    let from = -1, to = -1;
+    if (state.last_move && state.last_move.length >= 4) {
+        from = (state.last_move.charCodeAt(0) - 97) + (parseInt(state.last_move[1]) - 1) * 8;
+        to   = (state.last_move.charCodeAt(2) - 97) + (parseInt(state.last_move[3]) - 1) * 8;
+    }
+    board.innerHTML = '';
+    for (let r = 0; r < 8; r++) {
+        for (let f = 0; f < 8; f++) {
+            const dispR = 7 - r;
+            const idx = dispR * 8 + f;
+            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            rect.setAttribute('x', f); rect.setAttribute('y', r);
+            rect.setAttribute('width', 1); rect.setAttribute('height', 1);
+            let cls = ((f + r) % 2 ? 'dark' : 'light');
+            if (idx === from) cls += ' last-from';
+            else if (idx === to) cls += ' last-to';
+            rect.setAttribute('class', cls);
+            board.appendChild(rect);
+            if (sq[idx]) {
+                const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                t.setAttribute('x', f + 0.5); t.setAttribute('y', r + 0.5);
+                t.setAttribute('text-anchor', 'middle');
+                t.setAttribute('dominant-baseline', 'central');
+                t.setAttribute('class', 'piece');
+                t.setAttribute('font-size', '0.75');
+                t.textContent = PIECE_GLYPHS[sq[idx]] || '?';
+                board.appendChild(t);
+            }
+        }
+    }
+}
+
+function eloDiff(score) {
+    const s = Math.max(0.001, Math.min(0.999, score));
+    return -400 * Math.log10(1 / s - 1);
+}
+
+let lastHistoryLen = 0;
+
+async function poll() {
+    try {
+        const r = await fetch('match_state.json?t=' + Date.now(), { cache: 'no-store' });
+        if (!r.ok) throw new Error('http ' + r.status);
+        const s = await r.json();
+        statusEl.textContent = s.status === 'finished' ? 'Матч завершён.' : 'Матч идёт…';
+
+        const usShort = s.us_short || 'US';
+        const oppShort = s.opp_short || 'OPP';
+        const usName = s.us_name || usShort;
+        const oppName = s.opp_name || oppShort;
+        const usWhite = !!s.us_white;
+
+        document.getElementById('title').textContent =
+            `🤖 ${usShort} vs ${oppShort}`;
+
+        // Badges/имена для белых/чёрных в зависимости от того кто кем играет.
+        const whiteBadge = document.getElementById('white-badge');
+        const blackBadge = document.getElementById('black-badge');
+        whiteBadge.textContent = usWhite ? usShort : oppShort;
+        whiteBadge.className = 'badge ' + (usWhite ? 'us' : 'opp');
+        blackBadge.textContent = usWhite ? oppShort : usShort;
+        blackBadge.className = 'badge ' + (usWhite ? 'opp' : 'us');
+        document.getElementById('white-name').textContent = usWhite ? usName : oppName;
+        document.getElementById('black-name').textContent = usWhite ? oppName : usName;
+
+        document.getElementById('game-idx').textContent = s.game_idx;
+        document.getElementById('games-total').textContent = s.games_total;
+        // movetime: симметрично или раздельно
+        const usMs = s.us_movetime_ms, oppMs = s.opp_movetime_ms;
+        let mtLabel;
+        if (usMs && oppMs && usMs !== oppMs) {
+            mtLabel = `${usShort}=${usMs}мс  ${oppShort}=${oppMs}мс`;
+        } else {
+            mtLabel = `${usMs || oppMs || s.movetime_ms || '?'}мс/ход`;
+        }
+        document.getElementById('movetime').textContent = mtLabel;
+        document.getElementById('us-label-1').textContent = usShort;
+        document.getElementById('us-score').textContent =
+            `+${s.us_wins} =${s.us_draws} −${s.us_losses}`;
+        const n = s.us_wins + s.us_draws + s.us_losses;
+        if (n > 0) {
+            const score = (s.us_wins + 0.5 * s.us_draws) / n;
+            const diff = eloDiff(score);
+            document.getElementById('elo-est').textContent =
+                `${usShort} ${diff >= 0 ? '+' : ''}${diff.toFixed(0)} Эло над ${oppShort}`;
+            document.getElementById('bar-w').style.width = (s.us_wins / n * 100) + '%';
+            document.getElementById('bar-d').style.width = (s.us_draws / n * 100) + '%';
+            document.getElementById('bar-l').style.width = (s.us_losses / n * 100) + '%';
+        }
+
+        render(s);
+
+        if (s.history.length > lastHistoryLen) {
+            for (let i = lastHistoryLen; i < s.history.length; i++) {
+                const h = s.history[i];
+                const uW = h.us_white;
+                const res = h.result;
+                let cls = 'draw', sym = '½–½';
+                if (res === '1-0') { cls = uW ? 'win' : 'loss'; sym = '1–0'; }
+                else if (res === '0-1') { cls = uW ? 'loss' : 'win'; sym = '0–1'; }
+                const div = document.createElement('div');
+                div.className = cls;
+                div.textContent = `[${h.game}] ${usShort} ${uW ? '⚪' : '⚫'}  ${sym}`;
+                logEl.appendChild(div);
+            }
+            lastHistoryLen = s.history.length;
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+    } catch (e) {
+        statusEl.textContent = 'Ожидание матча…';
+    }
+}
+
+setInterval(poll, 200);
+poll();
+</script>
+</body>
+</html>

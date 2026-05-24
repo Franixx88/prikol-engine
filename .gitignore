@@ -1,0 +1,50 @@
+# Build artifacts
+engine/*.o
+engine_bin
+engine_bin_pretune
+engine_bin_handcrafted
+engine_bin_nnue*
+tuner
+pd
+nnue_dbg
+legacy_mailbox/engine/*.o
+legacy_mailbox/engine_bin
+
+# Datasets (большие, генерируются)
+dataset.epd
+dataset_*.epd
+nnue.pt
+
+# Python venvs
+.venv/
+.venv_gpu/
+
+# Logs / runtime
+web/match_state.json
+bot_bb.log
+bot_mb.log
+game_records/
+lichess-bot/lichess_bot_auto_logs/
+
+# Тренировочные/тюнерские артефакты
+*.bin.tmp
+
+# Lichess-bot — внешний клон, не коммитим. Пример конфигов лежит в configs/
+lichess-bot/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+__pycache__/
+*.pyc
+*.pyo
+
+# PGN-ы партий (опционально — можно коммитить, но не флудить)
+ultra_match_*.pgn
+games.pgn
+
+# Coredumps
+core
+core.*

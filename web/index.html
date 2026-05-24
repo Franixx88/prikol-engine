@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>PrikolEngine</title>
+<style>
+    :root { color-scheme: dark; }
+    body {
+        background: #1c1d22; color: #ddd;
+        font-family: -apple-system, system-ui, sans-serif;
+        margin: 0; padding: 24px;
+        display: flex; gap: 32px; flex-wrap: wrap;
+        justify-content: center;
+    }
+    h1 { margin: 0 0 16px; font-weight: 500; }
+    .board-wrap { display: flex; flex-direction: column; gap: 8px; }
+    #board { width: 560px; height: 560px; user-select: none; }
+    .sq { cursor: pointer; }
+    .light { fill: #ead7b6; }
+    .dark { fill: #a67b52; }
+    .hi-from { fill: #f6e58d !important; }
+    .hi-move { fill: rgba(120, 200, 80, 0.55); pointer-events: none; }
+    .hi-capture { stroke: rgba(220, 80, 80, 0.8); stroke-width: 0.06; fill: none; pointer-events: none; }
+    .piece { pointer-events: none; }
+    .panel {
+        width: 360px; max-height: 560px;
+        background: #25272e; border-radius: 8px;
+        padding: 16px; display: flex; flex-direction: column;
+    }
+    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+    button, select {
+        background: #34373f; color: #eee; border: 1px solid #444;
+        padding: 6px 12px; border-radius: 4px; cursor: pointer;
+        font: inherit;
+    }
+    button:hover { background: #3f424b; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    #log {
+        flex: 1; overflow-y: auto;
+        background: #15171c; padding: 8px;
+        border-radius: 4px;
+        font-family: ui-monospace, monospace; font-size: 12px;
+        white-space: pre-wrap; word-break: break-all;
+        color: #aaa;
+    }
+    .status { font-size: 14px; color: #bbb; }
+    .think { color: #f6e58d; }
+</style>
+</head>
+<body>
+
+<div class="board-wrap">
+    <h1>♛ PrikolEngine</h1>
+    <svg id="board" viewBox="0 0 8 8"></svg>
+    <div class="status" id="status">Ваш ход (белые).</div>
+</div>
+
+<div class="panel">
+    <div class="row">
+        <button id="new">Новая партия</button>
+        <button id="undo">↶ Отмена</button>
+        <label>Сторона:
+            <select id="side">
+                <option value="w" selected>Белые</option>
+                <option value="b">Чёрные</option>
+            </select>
+        </label>
+    </div>
+    <div class="row">
+        <label>Время на ход:
+            <select id="movetime">
+                <option value="500">0.5 с</option>
+                <option value="1000">1 с</option>
+                <option value="2000" selected>2 с</option>
+                <option value="5000">5 с</option>
+                <option value="10000">10 с</option>
+            </select>
+        </label>
+    </div>
+    <div id="log"></div>
+</div>
+
+<script type="module">
+// chess.js используется ТОЛЬКО для валидации ходов в UI и отрисовки.
+// Поиск/оценка/выбор хода — целиком наш C++ движок через WebSocket.
+import { Chess } from './chess.min.js';
+window.addEventListener('error', e => {
+    document.getElementById('status').textContent = 'JS error: ' + e.message;
+});
+
+const PIECE_GLYPHS = {
+    wK: '♔', wQ: '♕', wR: '♖', wB: '♗', wN: '♘', wP: '♙',
+    bK: '♚', bQ: '♛', bR: '♜', bB: '♝', bN: '♞', bP: '♟',
+};
+
+const board = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const logEl = document.getElementById('log');
+const newBtn = document.getElementById('new');
+const undoBtn = document.getElementById('undo');
+const sideSel = document.getElementById('side');
+const moveTimeSel = document.getElementById('movetime');
+
+let game = new Chess();
+let humanColor = 'w';
+let selected = null;
+let legalForSel = [];
+let moveHistoryUCI = [];
+let waitingEngine = false;
+let ws = null;
+
+function log(line, cls) {
+    const div = document.createElement('div');
+    if (cls) div.className = cls;
+    div.textContent = line;
+    logEl.appendChild(div);
+    logEl.scrollTop = logEl.scrollHeight;
+}
+
+function sqName(file, rank) {
+    return 'abcdefgh'[file] + (rank + 1);
+}
+
+function render() {
+    board.innerHTML = '';
+    const flipped = humanColor === 'b';
+    for (let r = 0; r < 8; r++) {
+        for (let f = 0; f < 8; f++) {
+            const dispR = flipped ? r : 7 - r;
+            const dispF = flipped ? 7 - f : f;
+            const sq = sqName(dispF, dispR);
+            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            rect.setAttribute('x', f); rect.setAttribute('y', r);
+            rect.setAttribute('width', 1); rect.setAttribute('height', 1);
+            rect.setAttribute('class', 'sq ' + ((f + r) % 2 ? 'dark' : 'light'));
+            rect.dataset.sq = sq;
+            if (selected === sq) rect.classList.add('hi-from');
+            board.appendChild(rect);
+
+            const piece = game.get(sq);
+            if (piece) {
+                const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                t.setAttribute('x', f + 0.5);
+                t.setAttribute('y', r + 0.5);
+                t.setAttribute('text-anchor', 'middle');
+                t.setAttribute('dominant-baseline', 'central');
+                t.setAttribute('class', 'piece');
+                t.setAttribute('font-size', '0.75');
+                t.textContent = PIECE_GLYPHS[piece.color + piece.type.toUpperCase()];
+                board.appendChild(t);
+            }
+        }
+    }
+    // overlays for legal moves
+    if (selected) {
+        for (const m of legalForSel) {
+            const file = m.to.charCodeAt(0) - 'a'.charCodeAt(0);
+            const rank = parseInt(m.to[1], 10) - 1;
+            const dispF = flipped ? 7 - file : file;
+            const dispR = flipped ? rank : 7 - rank;
+            if (m.captured || m.flags.includes('e')) {
+                const r2 = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                r2.setAttribute('x', dispF + 0.05);
+                r2.setAttribute('y', dispR + 0.05);
+                r2.setAttribute('width', 0.9); r2.setAttribute('height', 0.9);
+                r2.setAttribute('class', 'hi-capture');
+                board.appendChild(r2);
+            } else {
+                const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+                c.setAttribute('cx', dispF + 0.5);
+                c.setAttribute('cy', dispR + 0.5);
+                c.setAttribute('r', 0.18);
+                c.setAttribute('class', 'hi-move');
+                board.appendChild(c);
+            }
+        }
+    }
+}
+
+function updateStatus(text) { statusEl.textContent = text; }
+
+function onSquareClick(sq) {
+    if (waitingEngine) return;
+    if (game.turn() !== humanColor) return;
+
+    const piece = game.get(sq);
+    if (selected) {
+        const move = legalForSel.find(m => m.to === sq);
+        if (move) {
+            // Promotion: always queen for UI simplicity
+            const opts = { from: selected, to: sq };
+            if (move.flags.includes('p')) opts.promotion = 'q';
+            const r = game.move(opts);
+            if (r) {
+                moveHistoryUCI.push(uciOf(r));
+                selected = null; legalForSel = [];
+                render();
+                checkGameOver() || askEngine();
+                return;
+            }
+        }
+        if (piece && piece.color === humanColor) {
+            selected = sq;
+            legalForSel = game.moves({ square: sq, verbose: true });
+        } else {
+            selected = null; legalForSel = [];
+        }
+    } else if (piece && piece.color === humanColor) {
+        selected = sq;
+        legalForSel = game.moves({ square: sq, verbose: true });
+    }
+    render();
+}
+
+function uciOf(m) {
+    let s = m.from + m.to;
+    if (m.promotion) s += m.promotion;
+    return s;
+}
+
+function checkGameOver() {
+    if (game.in_checkmate()) { updateStatus('Мат! ' + (game.turn() === 'w' ? 'Чёрные' : 'Белые') + ' победили.'); return true; }
+    if (game.in_stalemate()) { updateStatus('Пат.'); return true; }
+    if (game.in_draw()) { updateStatus('Ничья.'); return true; }
+    return false;
+}
+
+board.addEventListener('click', e => {
+    const sq = e.target.dataset.sq;
+    if (sq) onSquareClick(sq);
+});
+
+function connect() {
+    return new Promise((resolve, reject) => {
+        ws = new WebSocket('ws://' + location.host);
+        ws.onopen = () => {
+            log('< connected');
+            ws.send('uci');
+            ws.send('isready');
+            resolve();
+        };
+        ws.onmessage = e => onEngineLine(e.data);
+        ws.onerror = err => { log('< ws error'); reject(err); };
+        ws.onclose = () => { log('< ws closed'); };
+    });
+}
+
+function onEngineLine(line) {
+    if (line.startsWith('info')) {
+        log(line, 'think');
+        return;
+    }
+    log(line);
+    if (line.startsWith('bestmove')) {
+        const uci = line.split(/\s+/)[1];
+        if (!uci || uci === '(none)') {
+            waitingEngine = false;
+            checkGameOver();
+            return;
+        }
+        const from = uci.slice(0, 2), to = uci.slice(2, 4);
+        const promo = uci.length > 4 ? uci[4] : undefined;
+        const r = game.move({ from, to, promotion: promo });
+        if (r) moveHistoryUCI.push(uciOf(r));
+        waitingEngine = false;
+        render();
+        if (!checkGameOver()) updateStatus('Ваш ход.');
+    }
+}
+
+function askEngine() {
+    if (game.turn() === humanColor) return;
+    if (checkGameOver()) return;
+    waitingEngine = true;
+    updateStatus('Движок думает...');
+    const moves = moveHistoryUCI.join(' ');
+    ws.send('position startpos' + (moves ? ' moves ' + moves : ''));
+    const mt = parseInt(moveTimeSel.value, 10);
+    ws.send('go movetime ' + mt);
+}
+
+newBtn.onclick = () => {
+    game = new Chess();
+    moveHistoryUCI = []; selected = null; legalForSel = [];
+    humanColor = sideSel.value;
+    logEl.innerHTML = '';
+    render();
+    if (humanColor === 'b') {
+        updateStatus('Движок думает...');
+        askEngine();
+    } else {
+        updateStatus('Ваш ход (белые).');
+    }
+};
+
+undoBtn.onclick = () => {
+    if (waitingEngine) return;
+    // Undo last full move pair if possible
+    if (moveHistoryUCI.length >= 2 && game.turn() === humanColor) {
+        game.undo(); game.undo();
+        moveHistoryUCI.pop(); moveHistoryUCI.pop();
+    } else if (moveHistoryUCI.length >= 1) {
+        game.undo();
+        moveHistoryUCI.pop();
+    }
+    selected = null; legalForSel = [];
+    render();
+    updateStatus('Ваш ход.');
+};
+
+(async () => {
+    render();
+    await connect();
+})();
+</script>
+</body>
+</html>
