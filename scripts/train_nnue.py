@@ -11,7 +11,7 @@ Loss: MSE(sigmoid(eval/K), outcome) — Texel-style.
 Использование:
     .venv/bin/python scripts/train_nnue.py [dataset.epd] [epochs] [batch_size]
 """
-import sys, math, time, json, struct
+import sys, math, time, json, struct, os
 from pathlib import Path
 import numpy as np
 import torch
@@ -26,8 +26,15 @@ BATCH = int(sys.argv[3]) if len(sys.argv) > 3 else 8192
 HIDDEN = int(sys.argv[4]) if len(sys.argv) > 4 else 256
 K_SCALE = 200.0
 
-OUT_WEIGHTS_C = ROOT / "engine" / "nnue_weights.h"
+OUT_WEIGHTS_C = Path(sys.argv[5]) if len(sys.argv) > 5 else ROOT / "engine" / "nnue_weights.h"
 OUT_PT = ROOT / "nnue.pt"
+
+# Доля search-score в таргете: target = LAMBDA*sigmoid(score/SCORE_SCALE) + (1-LAMBDA)*outcome
+# LAMBDA=1.0 — чистый score, 0.0 — чистый outcome (старое поведение).
+# 0.8 — стандарт Stockfish-trainer: score доминирует, outcome работает как
+# регуляризатор-якорь.
+LAMBDA = float(os.environ.get("NNUE_LAMBDA", "0.8"))
+SCORE_SCALE = float(os.environ.get("NNUE_SCORE_SCALE", "400.0"))
 
 
 def position_to_features(fen):
@@ -46,30 +53,45 @@ def load_dataset(path):
     print(f"Загружаю {path}...")
     feats = []
     outs = []
-    turns = []  # 0 = white-to-move, 1 = black-to-move (нам метка с точки зрения white,
-                # но stm меняет интерпретацию score — будем хранить чтобы потом учесть)
+    scores = []        # search score в cp (white-POV) или NaN если отсутствует
+    has_score_flag = []
+    turns = []
     t0 = time.time()
     with open(path) as f:
         for i, line in enumerate(f):
-            bar = line.find('|')
-            if bar < 0: continue
-            fen = line[:bar].strip()
-            out = line[bar+1:].strip()
+            parts = [s.strip() for s in line.split('|')]
+            if len(parts) < 2:
+                continue
+            fen = parts[0]
             try:
-                outcome = float(out)
+                outcome = float(parts[1])
                 feat, turn = position_to_features(fen)
             except Exception:
                 continue
+            sc_val = float('nan')
+            has_sc = 0.0
+            if len(parts) >= 3 and parts[2] and parts[2] != 'NA':
+                try:
+                    sc_val = float(parts[2])
+                    has_sc = 1.0
+                except Exception:
+                    pass
             feats.append(feat)
             outs.append(outcome)
+            scores.append(sc_val)
+            has_score_flag.append(has_sc)
             turns.append(0 if turn == chess.WHITE else 1)
             if (i+1) % 10000 == 0:
                 print(f"  {i+1} строк, {time.time()-t0:.0f}s")
     X = np.stack(feats)
     y = np.array(outs, dtype=np.float32)
+    s = np.array(scores, dtype=np.float32)
+    hs = np.array(has_score_flag, dtype=np.float32)
     t = np.array(turns, dtype=np.float32)
-    print(f"Загружено {len(X)} позиций за {time.time()-t0:.0f}s")
-    return X, y, t
+    n_with_sc = int(hs.sum())
+    print(f"Загружено {len(X)} позиций за {time.time()-t0:.0f}s "
+          f"({n_with_sc} со score, {len(X)-n_with_sc} без)")
+    return X, y, s, hs, t
 
 
 class MiniNNUE(nn.Module):
@@ -139,7 +161,7 @@ def export_weights_c(model, path):
 
 
 def main():
-    X, y, turns = load_dataset(DATASET)
+    X, y, scores, has_score, turns = load_dataset(DATASET)
     n = len(X)
     perm = np.random.permutation(n)
     cut = int(n * 0.95)
@@ -148,35 +170,46 @@ def main():
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Устройство: {device}  HIDDEN={HIDDEN}  EPOCHS={EPOCHS}  BATCH={BATCH}")
+    print(f"Loss-блендинг: LAMBDA={LAMBDA} (доля score), SCORE_SCALE={SCORE_SCALE}")
     model = MiniNNUE(HIDDEN).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=EPOCHS)
 
     Xt = torch.from_numpy(X).to(device)
     yt = torch.from_numpy(y).to(device)
-
-    sigmoid_K = K_SCALE  # ожидаемая шкала output → cp.
+    st = torch.from_numpy(scores).to(device)
+    hst = torch.from_numpy(has_score).to(device)
 
     def epoch(idxs, train=True):
         if train: model.train()
         else: model.eval()
         total_loss = 0.0
-        n = 0
-        for s in range(0, len(idxs), BATCH):
-            batch_idx = idxs[s:s+BATCH]
+        n_acc = 0
+        for s_off in range(0, len(idxs), BATCH):
+            batch_idx = idxs[s_off:s_off+BATCH]
             xb = Xt[batch_idx]
-            yb = yt[batch_idx]
-            pred = model(xb)  # «масштаб» сети ~[-1, 1]
-            # Прогон через сигмоиду — без K (сеть сама учится правильному масштабу).
+            yb = yt[batch_idx]              # outcome (0/0.5/1)
+            sb = st[batch_idx]              # score cp (white-POV), может быть NaN
+            hb = hst[batch_idx]             # 1.0 если score есть, иначе 0.0
+            pred = model(xb)
             prob = torch.sigmoid(pred)
-            loss = F.mse_loss(prob, yb)
+
+            # Целевая вероятность из score; для строк без score используем outcome
+            # (фактический LAMBDA для них = 0).
+            score_prob = torch.sigmoid(sb / SCORE_SCALE)
+            # NaN на местах без score не мешает: умножим на hb=0.
+            score_prob = torch.where(hb > 0.5, score_prob, yb)
+            eff_lambda = LAMBDA * hb
+            target = eff_lambda * score_prob + (1.0 - eff_lambda) * yb
+
+            loss = F.mse_loss(prob, target)
             if train:
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
             total_loss += loss.item() * len(batch_idx)
-            n += len(batch_idx)
-        return total_loss / max(n, 1)
+            n_acc += len(batch_idx)
+        return total_loss / max(n_acc, 1)
 
     best_val = 1e9
     for ep in range(1, EPOCHS + 1):

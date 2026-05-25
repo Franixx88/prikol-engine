@@ -158,8 +158,21 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
 
     if (ply > 0) {
         if (p.halfmove >= 100) return 0;
-        for (int i = (int)p.history.size() - 2; i >= 0 && i >= (int)p.history.size() - p.halfmove; i -= 2) {
-            if (p.history[i].key == p.key) return 0;
+        // Правило 3-кратного повторения по FIDE — нужны 2 ПРЕДЫДУЩИХ появления
+        // позиции (текущее + 2 = 3 раза). НО внутри текущего поиска одного
+        // повторения уже достаточно, потому что в реальной игре сторона,
+        // которой ничья нужна, всегда сможет добиться 3-fold. Различаем по
+        // root_history_size: позиции до старта поиска — из game history,
+        // после — из текущего search path.
+        int reps = 0;
+        int hist_size = (int)p.history.size();
+        int min_i = std::max(0, hist_size - p.halfmove);
+        for (int i = hist_size - 2; i >= min_i; i -= 2) {
+            if (p.history[i].key == p.key) {
+                reps++;
+                if (i >= root_history_size) return 0;  // повтор внутри поиска
+                if (reps >= 2) return 0;               // строгая 3-fold из game history
+            }
         }
     }
 
@@ -370,6 +383,7 @@ SearchResult Searcher::search(Position& p, const SearchLimits& lim) {
     nodes = 0; stopped = false; stop_flag = false;
     start_time = std::chrono::steady_clock::now();
     time_budget_ms = lim.infinite ? 0 : lim.max_time_ms;
+    root_history_size = (int)p.history.size();
     for (int i = 0; i < 128; ++i) killers[i][0] = killers[i][1] = Move{};
     for (int i = 0; i < 256; ++i) prev_move_stack[i] = Move{};
     for (int pc = 0; pc < 16; ++pc) for (int s = 0; s < 64; ++s) history_h[pc][s] /= 2;

@@ -15,8 +15,11 @@
 namespace chess {
 
 // Аккумулятор: сумма столбцов W за все «активные» фичи позиции.
+// Используем int32 чтобы исключить тихое переполнение при инкрементальных
+// обновлениях (32 фигуры × int16-вес может вылезти за пределы int16).
+// Clip до [0, SCALE1] делается в nnue_eval перед умножением на выходной слой.
 struct alignas(64) NnueAcc {
-    int16_t v[NNUE_HIDDEN];
+    int32_t v[NNUE_HIDDEN];
     void clear();
     void add_feature(int feature_idx);
     void sub_feature(int feature_idx);
