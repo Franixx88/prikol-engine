@@ -16,6 +16,17 @@ engine_bin: $(OBJS)
 engine_next_bin: $(NEXT_OBJS)
 	$(CXX) $(CXXFLAGS) -o engine_next_bin $(NEXT_OBJS)
 
+# HalfKP Phase 2 test harness. Минимальный набор: чтение позиции + новый
+# nnue_halfkp + утилита halfkp_test. NNUE plain (nnue.cpp) и eval.cpp не
+# нужны — мы тестируем ТОЛЬКО HalfKP-оценку. Но position.cpp дёргает
+# accumulator NnueAcc, поэтому всё-таки линкуем engine-next/nnue.cpp для
+# заглушки.
+HALFKP_OBJS := engine-next/attacks.o engine-next/position.o engine-next/movegen.o \
+               engine-next/nnue.o engine-next/nnue_halfkp.o engine-next/halfkp_test.o
+
+halfkp_test: $(HALFKP_OBJS)
+	$(CXX) $(CXXFLAGS) -o halfkp_test $(HALFKP_OBJS)
+
 tuner: $(CORE_OBJ) engine/tuner.o
 	$(CXX) $(CXXFLAGS) -o tuner $(CORE_OBJ) engine/tuner.o
 
