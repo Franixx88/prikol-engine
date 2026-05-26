@@ -47,6 +47,8 @@ void Position::clear() {
     king_sq[0] = king_sq[1] = -1;
     key = 0;
     accumulator.clear();
+    std::memset(&halfkp_acc, 0, sizeof(halfkp_acc));
+    halfkp_n_changes = 0;
     history.clear();
 }
 
@@ -60,6 +62,9 @@ void Position::put(int sq, Piece p) {
     occ_all |= b;
     if (pt == KING) king_sq[c] = sq;
     accumulator.add_feature(piece_feature_idx(p, sq));
+    // HalfKP: лог piece-change (обрабатывается в конце make_move).
+    if (halfkp_n_changes < 8)
+        halfkp_changes[halfkp_n_changes++] = {sq, p, false};
 }
 
 void Position::remove_piece(int sq) {
@@ -73,6 +78,8 @@ void Position::remove_piece(int sq) {
     occ_all &= b;
     accumulator.sub_feature(piece_feature_idx(p, sq));
     board[sq] = NO_PIECE;
+    if (halfkp_n_changes < 8)
+        halfkp_changes[halfkp_n_changes++] = {sq, p, true};
 }
 
 void Position::compute_key() {
@@ -129,6 +136,11 @@ bool Position::set_fen(const std::string& fen) {
     ep_sq = (ep_part == "-") ? -1 : str_to_sq(ep_part);
     halfmove = hm; fullmove = fm;
     compute_key();
+    // HalfKP: после set_fen аккумулятор пуст — заполним полным refresh.
+    // (put() во время парсинга обновлял только NnueAcc и halfkp_changes
+    // буфер, но не halfkp_acc.)
+    halfkp_refresh(*this, halfkp_acc);
+    halfkp_n_changes = 0;
     return true;
 }
 
@@ -195,6 +207,13 @@ void Position::make_move(const Move& m) {
     u.castling = castling;
     u.halfmove = halfmove;
     u.key = key;
+    // HalfKP: снапшот аккумулятора в Undo, очищаем буфер изменений.
+    u.halfkp_acc_snapshot = halfkp_acc;
+    halfkp_n_changes = 0;
+    // Запоминаем позиции королей ДО move (понадобится для решения "был ли
+    // полный refresh нужен для соответствующей перспективы").
+    int wk_before = king_sq[WHITE];
+    int bk_before = king_sq[BLACK];
 
     int from = m.from(), to = m.to();
     Piece piece = board[from];
@@ -266,6 +285,72 @@ void Position::make_move(const Move& m) {
 
     history.push_back(u);
     (void)them;
+
+    // === HalfKP: обработка piece-changes ===
+    // Король в фичах HalfKP не представлен (он сам якорь), поэтому:
+    //   - если white king сдвинулся → full refresh white-перспективы;
+    //     для black-перспективы король движение не меняет фич, только
+    //     возможные капчуры/прочие изменения через буфер.
+    //   - симметрично для black king.
+    bool wk_moved = (wk_before != king_sq[WHITE]);
+    bool bk_moved = (bk_before != king_sq[BLACK]);
+    if (wk_moved || bk_moved) {
+        // Полный refresh — потом ниже инкремент НЕ применяем для refreshed
+        // стороны (full refresh уже включает все фичи).
+        if (wk_moved && bk_moved) {
+            // Теоретически невозможно за один ход, но на всякий случай.
+            halfkp_refresh(*this, halfkp_acc);
+        } else {
+            // Refresh только одной перспективы; для другой будем применять
+            // инкремент из буфера ниже.
+            int wk = king_sq[WHITE], bk = king_sq[BLACK];
+            int bk_mirror = bk ^ 56;
+            int32_t* dst = wk_moved ? halfkp_acc.w : halfkp_acc.b;
+            for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
+                dst[i] = (int32_t)NNUE_HKP_L1_B[i];
+            // Сканируем доску и накапливаем активные фичи для обновляемой
+            // перспективы.
+            for (int sq = 0; sq < 64; ++sq) {
+                Piece p = board[sq];
+                if (!p) continue;
+                PieceType pt2 = type_of(p);
+                if (pt2 == KING) continue;
+                int p_type = (int)pt2 - 1;
+                Color pc = color_of(p);
+                int idx;
+                if (wk_moved) {
+                    int color_rel = (pc == WHITE) ? 0 : 1;
+                    idx = halfkp_feature_idx(wk, sq, p_type, color_rel);
+                } else {
+                    int color_rel = (pc == BLACK) ? 0 : 1;
+                    idx = halfkp_feature_idx(bk_mirror, sq ^ 56, p_type, color_rel);
+                }
+                const int16_t* row = NNUE_HKP_L1_W[idx];
+                for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
+                    dst[i] += (int32_t)row[i];
+            }
+        }
+    }
+    // Инкрементальный апдейт второй (или обеих, если ни один король не
+    // двигался) перспективы по логу halfkp_changes.
+    if (!wk_moved || !bk_moved) {
+        int wk = king_sq[WHITE], bk = king_sq[BLACK];
+        for (int k = 0; k < halfkp_n_changes; ++k) {
+            int sq = halfkp_changes[k].sq;
+            Piece p  = halfkp_changes[k].piece;
+            bool rem = halfkp_changes[k].removed;
+            int w_idx, b_idx;
+            halfkp_piece_features(wk, bk, sq, (int)p, w_idx, b_idx);
+            if (w_idx >= 0 && !wk_moved) {
+                if (rem) halfkp_acc.sub_idx(w_idx, true);
+                else     halfkp_acc.add_idx(w_idx, true);
+            }
+            if (b_idx >= 0 && !bk_moved) {
+                if (rem) halfkp_acc.sub_idx(b_idx, false);
+                else     halfkp_acc.add_idx(b_idx, false);
+            }
+        }
+    }
 }
 
 void Position::unmake_move() {
@@ -311,6 +396,10 @@ void Position::unmake_move() {
     castling = u.castling;
     halfmove = u.halfmove;
     key = u.key;
+    // HalfKP: восстановление аккумулятора из снапшота. Put/remove во время
+    // unmake пишут в halfkp_changes, но эти записи будут перезаписаны при
+    // следующем make_move (он начинается с halfkp_n_changes = 0).
+    halfkp_acc = u.halfkp_acc_snapshot;
 }
 
 void Position::make_null_move() {

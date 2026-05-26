@@ -23,9 +23,16 @@ namespace chess {
 // Аккумулятор HalfKP: две независимые суммы L1-выходов, по одной с каждой
 // перспективы. Веса L1 общие, но активные фичи различаются (зеркало по рангу
 // и инверсия "наш/чужой" для black POV).
-struct alignas(64) HalfKPAcc {
+// (Без alignas(64) — иначе std::vector<Undo> с HalfKPAcc внутри ломает heap
+// под gcc на over-aligned типе. SIMD-ускорение пока не реализуем, выравнивание
+// добавим позже точечно.)
+struct HalfKPAcc {
     int32_t w[NNUE_HKP_HIDDEN];  // white perspective
     int32_t b[NNUE_HKP_HIDDEN];  // black perspective
+
+    // Инкрементальные операции. Перспективу выбирает caller (через w_or_b).
+    void add_idx(int feat_idx, bool perspective_white);
+    void sub_idx(int feat_idx, bool perspective_white);
 };
 
 class Position; // fwd
@@ -54,5 +61,12 @@ int halfkp_eval_from_acc(const HalfKPAcc& acc, Color stm);
 int halfkp_eval(const Position& pos);
 
 bool halfkp_available();
+
+// Helper для инкрементальных апдейтов из position.cpp.
+// Считает w_idx и b_idx (под текущие king_sq) для заданной фигуры на квадрате.
+// Если piece == KING — оба индекса = -1 (король не в фичах HalfKP, обновлять
+// нечего на уровне feature space, только king_sq меняется).
+void halfkp_piece_features(int wk_sq, int bk_sq, int sq, int piece_encoded,
+                           int& out_w_idx, int& out_b_idx);
 
 } // namespace chess

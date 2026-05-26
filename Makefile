@@ -1,5 +1,9 @@
 CXX := g++
 CXXFLAGS := -O3 -std=c++17 -Wall -Wextra -pthread -march=native -mbmi2
+# -MMD -MP — авто-генерация зависимостей от заголовков. Без этого инкремент
+# Makefile не пересобирает .o при изменении .h, что приводит к ODR-нарушениям
+# через struct-layout drift между translation units.
+CXXFLAGS += -MMD -MP
 
 CORE := engine/attacks.cpp engine/position.cpp engine/movegen.cpp engine/eval.cpp engine/search.cpp engine/nnue.cpp
 CORE_OBJ := $(CORE:.cpp=.o)
@@ -27,6 +31,14 @@ HALFKP_OBJS := engine-next/attacks.o engine-next/position.o engine-next/movegen.
 halfkp_test: $(HALFKP_OBJS)
 	$(CXX) $(CXXFLAGS) -o halfkp_test $(HALFKP_OBJS)
 
+# Phase 3 drift test: проверка инкрементального обновления аккумулятора.
+HALFKP_DRIFT_OBJS := engine-next/attacks.o engine-next/position.o engine-next/movegen.o \
+                    engine-next/nnue.o engine-next/nnue_halfkp.o \
+                    engine-next/halfkp_drift_test.o
+
+halfkp_drift_test: $(HALFKP_DRIFT_OBJS)
+	$(CXX) $(CXXFLAGS) -o halfkp_drift_test $(HALFKP_DRIFT_OBJS)
+
 tuner: $(CORE_OBJ) engine/tuner.o
 	$(CXX) $(CXXFLAGS) -o tuner $(CORE_OBJ) engine/tuner.o
 
@@ -40,3 +52,7 @@ clean-next:
 	rm -f $(NEXT_OBJS) engine_next_bin
 
 .PHONY: clean clean-next tuner
+
+# Подхватываем .d-файлы с авто-генерированными зависимостями. `-` чтобы не
+# падать если их ещё нет.
+-include $(OBJS:.o=.d) $(NEXT_OBJS:.o=.d) $(HALFKP_OBJS:.o=.d) engine/tuner.d

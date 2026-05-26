@@ -2,6 +2,7 @@
 #include "bitboard.h"
 #include "attacks.h"
 #include "nnue.h"
+#include "nnue_halfkp.h"
 #include <vector>
 #include <string>
 
@@ -16,6 +17,9 @@ struct Undo {
     uint8_t castling = 0;
     int halfmove = 0;
     uint64_t key = 0;
+    // HalfKP: храним снапшот аккумулятора. ~2КБ на запись, но unmake тогда
+    // выполняется за один memcpy и не требует логики реверса.
+    HalfKPAcc halfkp_acc_snapshot;
 };
 
 class Position {
@@ -32,6 +36,14 @@ public:
     int king_sq[2] = {-1, -1};
     uint64_t key = 0;
     NnueAcc accumulator;
+    HalfKPAcc halfkp_acc;
+    // Буфер piece-changes за текущий make_move. Заполняется put/remove_piece,
+    // обрабатывается в конце make_move для инкрементальных HalfKP-апдейтов.
+    // Максимум 6 изменений на ход (рокировка: 2 от/до королевских + 2 ладейных
+    // = 4; en passant: 3 изменения; промо со взятием: 4; берём 8 с запасом).
+    struct HalfKPChange { int sq; Piece piece; bool removed; };
+    HalfKPChange halfkp_changes[8];
+    int halfkp_n_changes = 0;
     std::vector<Undo> history;
 
     void clear();

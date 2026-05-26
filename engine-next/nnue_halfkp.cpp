@@ -13,6 +13,50 @@ bool halfkp_available() {
 #endif
 }
 
+void HalfKPAcc::add_idx(int feat_idx, bool perspective_white) {
+#if NNUE_HKP_HAS_WEIGHTS
+    int32_t* dst = perspective_white ? w : b;
+    const int16_t* row = NNUE_HKP_L1_W[feat_idx];
+    for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
+        dst[i] += (int32_t)row[i];
+#else
+    (void)feat_idx; (void)perspective_white;
+#endif
+}
+
+void HalfKPAcc::sub_idx(int feat_idx, bool perspective_white) {
+#if NNUE_HKP_HAS_WEIGHTS
+    int32_t* dst = perspective_white ? w : b;
+    const int16_t* row = NNUE_HKP_L1_W[feat_idx];
+    for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
+        dst[i] -= (int32_t)row[i];
+#else
+    (void)feat_idx; (void)perspective_white;
+#endif
+}
+
+void halfkp_piece_features(int wk_sq, int bk_sq, int sq, int piece_encoded,
+                           int& out_w_idx, int& out_b_idx) {
+    // piece_encoded — это Piece enum: c*8 + pt (c=0/1, pt=1..6)
+    int pt = piece_encoded & 7;
+    if (pt == KING || pt == PT_NONE) {
+        out_w_idx = -1;
+        out_b_idx = -1;
+        return;
+    }
+    int color = piece_encoded >> 3;          // 0=WHITE, 1=BLACK
+    int p_type = pt - 1;                     // 0=P..4=Q
+
+    // White POV: own = white pieces → color_rel = 0 если piece белый.
+    int w_color_rel = (color == 0) ? 0 : 1;
+    out_w_idx = halfkp_feature_idx(wk_sq, sq, p_type, w_color_rel);
+
+    // Black POV: own = black, доска зеркалится.
+    int b_color_rel = (color == 1) ? 0 : 1;
+    int bk_mirror = bk_sq ^ 56;
+    out_b_idx = halfkp_feature_idx(bk_mirror, sq ^ 56, p_type, b_color_rel);
+}
+
 void halfkp_active_features(const Position& pos,
                             int* out_w, int& n_w,
                             int* out_b, int& n_b) {
