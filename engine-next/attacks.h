@@ -1,5 +1,6 @@
 #pragma once
 #include "bitboard.h"
+#include <immintrin.h>
 
 namespace chess {
 
@@ -15,8 +16,15 @@ extern BB* BISHOP_ATTACKS[64];
 
 void init_attacks();
 
-BB rook_attacks(int sq, BB occ);
-BB bishop_attacks(int sq, BB occ);
+// Slider attacks — inlined в хедере, чтобы компилятор мог раскрыть вызов
+// прямо в movegen/search/see и убрать function-call overhead (он был ~27% CPU
+// до этой правки).
+inline BB rook_attacks(int sq, BB occ) {
+    return ROOK_ATTACKS[sq][_pext_u64(occ, ROOK_MASKS[sq])];
+}
+inline BB bishop_attacks(int sq, BB occ) {
+    return BISHOP_ATTACKS[sq][_pext_u64(occ, BISHOP_MASKS[sq])];
+}
 inline BB queen_attacks(int sq, BB occ) { return rook_attacks(sq, occ) | bishop_attacks(sq, occ); }
 
 // Attack of any piece type from sq (pure-attack pattern, occupancy for sliders).

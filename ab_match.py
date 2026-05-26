@@ -14,11 +14,18 @@ import chess.engine
 from match_state import MatchState
 
 ROOT = Path(__file__).parent
-BB = ROOT / "engine_bin"
-MB = ROOT / "legacy_mailbox/engine_bin"
 
 GAMES = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 MOVETIME = int(sys.argv[2]) if len(sys.argv) > 2 else 300
+# Опциональные пути к бинарникам (3-й и 4-й аргументы). По умолчанию — старая
+# пара BB vs mailbox для обратной совместимости.
+# Относительные пути резолвятся от папки этого скрипта, а не от cwd, — чтобы
+# `./engine_next_xxx_bin` работало одинаково из любого места.
+def _resolve(p):
+    pp = Path(p)
+    return pp if pp.is_absolute() else (ROOT / pp).resolve()
+BB = _resolve(sys.argv[3]) if len(sys.argv) > 3 else ROOT / "engine_bin"
+MB = _resolve(sys.argv[4]) if len(sys.argv) > 4 else ROOT / "legacy_mailbox/engine_bin"
 
 OPENINGS = [
     chess.STARTING_FEN,

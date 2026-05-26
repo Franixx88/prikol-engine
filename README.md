@@ -2,7 +2,20 @@
 
 Самописный UCI-шахматный движок на C++ с нуля. Без форков. С веб-интерфейсом, lichess-ботом, обученной NNUE и неоправданно подробной историей улучшений.
 
-**Финальная сила**: ~2750–2800 Эло (по матчам против Stockfish с UCI_LimitStrength + анализу ACPL полной силой SF).
+**Финальная сила 0.2**: ~2750–2800 Эло (по матчам против Stockfish с UCI_LimitStrength + анализу ACPL полной силой SF).
+**Финальная сила NEXT 0.2**: ~2800–2820 Эло (CCRL-прогноз; +134 Эло в self-play против 0.2 baseline, +58 Эло над Stockfish при тайм-гандикапе 1:100).
+
+## NEXT 0.2 — что изменилось
+
+Параллельный путь развития в папке `engine-next/`. Архитектура та же (768 → 256 → 1), но:
+
+- **Score-blended метки в датасете** вместо чистого outcome — учим сетку на оценке движка с поиска, а не на исходе партии. LAMBDA=0.8, SCORE_SCALE=400 (Stockfish-trainer-style).
+- **2.4 млн позиций** в тренировочном датасете (vs 394k в 0.2) — 40k партий self-play через `gen_dataset_parallel.py` с сохранением `r.info["score"]`.
+- **Блендинг инвертирован: 80% NNUE + 20% HCE.** На h256 + 2.4М данных NNUE настолько сильнее, что HCE в роли мажоритарного сигнала тянул движок вниз. У старой 256-сетки на 302k было наоборот.
+- **AVX2 в NNUE-инференсе** (`engine-next/nnue.cpp`) — bit-exact с прежним скалярным.
+- **Inline slider attacks** (`engine-next/attacks.h`) — было 27% CPU в out-of-line вызовах, после инлайнинга +15% NPS.
+
+Сборка: `make engine_next_bin`. Архив сеток разных архитектур и эпох — в `engine-next/nnue_weights_40k_h*.h` и `engine-next/nnue_weights_scored*.h`.
 
 ```text
 $ printf "uci\nposition startpos\ngo movetime 1000\nquit\n" | ./engine_bin

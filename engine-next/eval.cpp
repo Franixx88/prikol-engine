@@ -449,7 +449,7 @@ int evaluate(const Position& p) {
         // NEXT: пока NNUE не превзойдёт HCE в одиночку — оставляем тот же
         // блендинг 20/80, что и в 0.2. Меняем архитектуру и датасет, а не
         // долю — иначе теряем ~700 Эло (замерено на 70/30).
-        final_white = (2 * nn_score_white + 8 * hc_score_white) / 10;
+        final_white = (8 * nn_score_white + 2 * hc_score_white) / 10;
     } else {
         final_white = hc_score_white;
     }

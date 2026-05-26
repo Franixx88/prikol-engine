@@ -147,12 +147,6 @@ void init_attacks() {
     }
 }
 
-BB rook_attacks(int sq, BB occ) {
-    return ROOK_ATTACKS[sq][_pext_u64(occ, ROOK_MASKS[sq])];
-}
-
-BB bishop_attacks(int sq, BB occ) {
-    return BISHOP_ATTACKS[sq][_pext_u64(occ, BISHOP_MASKS[sq])];
-}
+// rook_attacks / bishop_attacks теперь inline в attacks.h.
 
 } // namespace chess

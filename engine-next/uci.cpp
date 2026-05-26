@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
         is >> token;
 
         if (token == "uci") {
-            std::cout << "id name PrikolEngine NEXT 0.1" << std::endl;
+            std::cout << "id name PrikolEngine NEXT 0.2" << std::endl;
             std::cout << "id author franix" << std::endl;
             std::cout << "uciok" << std::endl;
         } else if (token == "isready") {
