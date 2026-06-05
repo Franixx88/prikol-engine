@@ -88,11 +88,18 @@ def load_dataset(path):
     """
     print(f"Загружаю {path}...")
     t0 = time.time()
-    w_idx_buf = []
-    w_off_buf = [0]
-    b_idx_buf = []
-    b_off_buf = [0]
-    outs, scs, has_sc, stms = [], [], [], []
+    import array
+    # array.array('i') хранит сырые int32 (4 байта) вместо Python-int
+    # объектов (~36 байт в list) — критично для памяти на больших датасетах.
+    # Индексы фич < 40960 и кумулятивные офсеты (< ~2e9) умещаются в int32.
+    w_idx_buf = array.array('i')
+    w_off_buf = array.array('i', [0])
+    b_idx_buf = array.array('i')
+    b_off_buf = array.array('i', [0])
+    outs = array.array('f')
+    scs = array.array('f')
+    has_sc = array.array('f')
+    stms = array.array('b')
 
     n_lines = 0
     with open(path) as f:
@@ -130,15 +137,18 @@ def load_dataset(path):
             if len(outs) % 50000 == 0:
                 print(f"  {len(outs)} позиций за {time.time()-t0:.0f}s")
 
-    w_indices = np.array(w_idx_buf, dtype=np.int64)
-    w_offsets = np.array(w_off_buf, dtype=np.int64)  # длина N+1
-    b_indices = np.array(b_idx_buf, dtype=np.int64)
-    b_offsets = np.array(b_off_buf, dtype=np.int64)
-    y = np.array(outs, dtype=np.float32)
-    s = np.array(scs, dtype=np.float32)
-    hs = np.array(has_sc, dtype=np.float32)
-    stms_arr = np.array(stms, dtype=np.int64)
+    # np.frombuffer — zero-copy view на буфер array.array (держит ссылку, не
+    # будет освобождён). Индексы/офсеты остаются int32 для экономии памяти;
+    # в int64 кастуем точечно на батч в build_batch (нужно для EmbeddingBag).
     n = len(outs)
+    w_indices = np.frombuffer(w_idx_buf, dtype=np.int32)
+    w_offsets = np.frombuffer(w_off_buf, dtype=np.int32)  # длина N+1
+    b_indices = np.frombuffer(b_idx_buf, dtype=np.int32)
+    b_offsets = np.frombuffer(b_off_buf, dtype=np.int32)
+    y = np.frombuffer(outs, dtype=np.float32)
+    s = np.frombuffer(scs, dtype=np.float32)
+    hs = np.frombuffer(has_sc, dtype=np.float32)
+    stms_arr = np.frombuffer(stms, dtype=np.int8).astype(np.int64)
     n_sc = int(hs.sum())
     print(f"Загружено {n} позиций за {time.time()-t0:.0f}s "
           f"(всего {len(w_indices)} активных фич на white POV, "
@@ -148,22 +158,33 @@ def load_dataset(path):
 
 # --- Модель --------------------------------------------------------------
 
+# Виртуальные (король-независимые) фичи для факторизации: (piece_type, color, sq).
+# real_idx = king_sq*640 + virtual_idx  ⇒  virtual_idx = real_idx % 640.
+N_VIRTUAL = 640
+FACTORIZE = os.environ.get("NNUE_FACTORIZE", "1") == "1"
+
 class HalfKPNet(nn.Module):
     def __init__(self, hidden=HIDDEN):
         super().__init__()
-        # EmbeddingBag с mode='sum' это эквивалент `Linear(sparse_input, hidden)`,
-        # где для каждого примера складываются строки матрицы весов по
-        # активным индексам. Намного эффективнее dense Linear для разреженного.
+        # EmbeddingBag mode='sum' = Linear по разреженному входу (складывает
+        # строки весов по активным индексам).
         self.l1 = nn.EmbeddingBag(N_FEATURES, hidden, mode='sum', sparse=False)
-        # Один общий bias на L1 (вместо per-feature как было бы у Linear).
         self.l1_bias = nn.Parameter(torch.zeros(hidden))
-        # Output: concat(2 perspectives) → 1
+        # Факторизация: общая король-независимая компонента. Встречается на
+        # порядок чаще (в каждой позиции с этой фигурой) → учится быстро,
+        # обобщает. При экспорте вливается в реальные веса (C++ не меняется).
+        if FACTORIZE:
+            self.l1_virtual = nn.EmbeddingBag(N_VIRTUAL, hidden, mode='sum', sparse=False)
+            nn.init.zeros_(self.l1_virtual.weight)
         self.out = nn.Linear(2 * hidden, 1)
 
     def forward(self, w_ind, w_off, b_ind, b_off, stm):
-        # EmbeddingBag принимает (indices, offsets), возвращает (batch, hidden)
         w_acc = self.l1(w_ind, w_off) + self.l1_bias
         b_acc = self.l1(b_ind, b_off) + self.l1_bias
+        if FACTORIZE:
+            # Те же offsets — у виртуальных фич ровно те же активные позиции.
+            w_acc = w_acc + self.l1_virtual(w_ind % N_VIRTUAL, w_off)
+            b_acc = b_acc + self.l1_virtual(b_ind % N_VIRTUAL, b_off)
         # ClippedReLU [0, 1]
         w_acc = torch.clamp(w_acc, 0.0, 1.0)
         b_acc = torch.clamp(b_acc, 0.0, 1.0)
@@ -185,7 +206,14 @@ def export_weights_c(model, path):
     структурами весов: L1 (40960×H, общая) и OUT (2H×1).
     """
     state = model.state_dict()
-    l1_w = state["l1.weight"].cpu().numpy()      # (N_FEATURES, H)
+    l1_w = state["l1.weight"].cpu().numpy().copy()  # (N_FEATURES, H)
+    # Коалесценс факторизации: real_w[f] += virtual_w[f % 640]. После этого
+    # сетка имеет ту же форму, и C++-инференс работает без изменений.
+    if "l1_virtual.weight" in state:
+        vw = state["l1_virtual.weight"].cpu().numpy()   # (640, H)
+        idx = np.arange(N_FEATURES) % N_VIRTUAL
+        l1_w += vw[idx]
+        print(f"Факторизация слита: virtual (640×H) → real ({N_FEATURES}×H)")
     l1_b = state["l1_bias"].cpu().numpy()         # (H,)
     out_w = state["out.weight"].cpu().numpy()     # (1, 2H)
     out_b = state["out.bias"].cpu().numpy()       # (1,)
@@ -232,11 +260,37 @@ def export_weights_c(model, path):
     print(f"Веса записаны в {path}")
 
 
+# --- Загрузка из пред-экстрагированного бинаря (memmap, стриминг) ----------
+
+def load_dataset_binary(prefix):
+    """Меммапит бинарь от extract_features_bin.py. Данные не грузятся в RAM
+    целиком — ОС страницами подгружает при доступе. score-only (LAMBDA=1.0),
+    поэтому y/hs синтезируем константами в run_epoch."""
+    import json
+    with open(prefix + ".meta.json") as f:
+        meta = json.load(f)
+    n = meta["n"]
+    print(f"Бинарь {prefix}: {n} позиций, avg {meta['avg_feat']:.1f} фич (memmap)")
+    w_ind = np.memmap(prefix + ".wfeat", dtype=np.int32, mode='r')
+    w_off = np.memmap(prefix + ".woff", dtype=np.int64, mode='r')
+    b_ind = np.memmap(prefix + ".bfeat", dtype=np.int32, mode='r')
+    b_off = np.memmap(prefix + ".boff", dtype=np.int64, mode='r')
+    sc = np.memmap(prefix + ".score", dtype=np.int16, mode='r')
+    stm = np.memmap(prefix + ".stm", dtype=np.int8, mode='r')
+    return w_ind, w_off, b_ind, b_off, sc, stm, n
+
+
 # --- Тренировка ----------------------------------------------------------
 
 def main():
-    w_ind_np, w_off_np, b_ind_np, b_off_np, y_np, sc_np, hs_np, stm_np = load_dataset(DATASET)
-    n = len(y_np)
+    # Бинарный режим: путь без .epd и с существующим .meta.json.
+    binary_mode = (not str(DATASET).endswith(".epd")) and Path(str(DATASET) + ".meta.json").exists()
+    if binary_mode:
+        w_ind_np, w_off_np, b_ind_np, b_off_np, sc_np, stm_np, n = load_dataset_binary(str(DATASET))
+        y_np = None; hs_np = None  # score-only, синтезируем в run_epoch
+    else:
+        w_ind_np, w_off_np, b_ind_np, b_off_np, y_np, sc_np, hs_np, stm_np = load_dataset(DATASET)
+        n = len(y_np)
     perm = np.random.permutation(n)
     cut = int(n * 0.95)
     train_pos = perm[:cut]
@@ -250,65 +304,68 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=EPOCHS)
 
-    # Сразу на устройстве — буферы небольшие в этом представлении
-    w_ind_t = torch.from_numpy(w_ind_np).to(device)
-    w_off_t = torch.from_numpy(w_off_np).to(device)  # длина n+1
-    b_ind_t = torch.from_numpy(b_ind_np).to(device)
-    b_off_t = torch.from_numpy(b_off_np).to(device)
-    y_t = torch.from_numpy(y_np).to(device)
-    sc_t = torch.from_numpy(sc_np).to(device)
-    hs_t = torch.from_numpy(hs_np).to(device)
-    stm_t = torch.from_numpy(stm_np).to(device)
+    # Большие массивы остаются на CPU/диске (numpy или memmap). На GPU уходят
+    # только per-batch тензоры. Метки индексируем по батчу прямо из numpy.
 
-    def build_batch(idx_arr_t):
-        """Из массива position-индексов собирает аргументы для EmbeddingBag.
-        idx_arr_t — (B,) int64-индексы позиций в полном датасете.
-        Возвращает w_ind_batch, w_off_batch, b_ind_batch, b_off_batch."""
-        # Для каждой выбранной позиции i:
-        #   start = w_off_t[i], end = w_off_t[i+1]
-        # Эффективно собираем concatenated indices через repeat+take.
-        # Простая реализация на CPU/GPU: проходим по выборке, режем слайсы.
-        # Для скорости лучше делать предрасчёт, но для первой версии — простой путь.
-        starts_w = w_off_t[idx_arr_t]
-        ends_w   = w_off_t[idx_arr_t + 1]
-        starts_b = b_off_t[idx_arr_t]
-        ends_b   = b_off_t[idx_arr_t + 1]
-        # offsets для EmbeddingBag — кумулятивные стартовые позиции в локальном
-        # буфере indices.
-        lens_w = ends_w - starts_w
-        lens_b = ends_b - starts_b
-        # Локальные offsets: prefix-sum длин с нулём в начале.
-        local_w_off = torch.cat([torch.zeros(1, dtype=torch.int64, device=device),
-                                  torch.cumsum(lens_w, dim=0)[:-1]])
-        local_b_off = torch.cat([torch.zeros(1, dtype=torch.int64, device=device),
-                                  torch.cumsum(lens_b, dim=0)[:-1]])
-        # Индексы: конкатенируем слайсы. Простейший путь — list comprehension
-        # на CPU; для больших batch медленно. Достаточно для PoC.
-        w_pieces = [w_ind_t[s:e] for s, e in zip(starts_w.tolist(), ends_w.tolist())]
-        b_pieces = [b_ind_t[s:e] for s, e in zip(starts_b.tolist(), ends_b.tolist())]
-        w_ind_local = torch.cat(w_pieces) if w_pieces else torch.empty(0, dtype=torch.int64, device=device)
-        b_ind_local = torch.cat(b_pieces) if b_pieces else torch.empty(0, dtype=torch.int64, device=device)
-        return w_ind_local, local_w_off, b_ind_local, local_b_off
+    def gather_ragged(ind_np, off_np, idx):
+        """Векторизованный ragged-gather: для набора позиций idx собирает
+        конкатенированные фичи + локальные offsets для EmbeddingBag.
+        Полностью на numpy, без Python-цикла по батчу."""
+        starts = off_np[idx]
+        ends   = off_np[idx + 1]
+        lens   = ends - starts
+        total  = int(lens.sum())
+        out_off = np.zeros(len(idx), dtype=np.int64)
+        if len(idx) > 1:
+            out_off[1:] = np.cumsum(lens)[:-1]
+        seg_id = np.repeat(np.arange(len(idx), dtype=np.int64), lens)
+        within = np.arange(total, dtype=np.int64) - out_off[seg_id]
+        flat_src = starts[seg_id] + within
+        ind_local = ind_np[flat_src]
+        return ind_local, out_off
+
+    def build_batch(idx):
+        """idx — numpy int64 (B,). Возвращает GPU-тензоры для модели.
+        Индексы кастуем int32→int64 (EmbeddingBag требует Long)."""
+        w_ind_local, w_off_local = gather_ragged(w_ind_np, w_off_np, idx)
+        b_ind_local, b_off_local = gather_ragged(b_ind_np, b_off_np, idx)
+        return (torch.from_numpy(w_ind_local).long().to(device, non_blocking=True),
+                torch.from_numpy(w_off_local).to(device, non_blocking=True),
+                torch.from_numpy(b_ind_local).long().to(device, non_blocking=True),
+                torch.from_numpy(b_off_local).to(device, non_blocking=True))
 
     def run_epoch(idx_arr, train=True):
         model.train(train)
         total_loss = 0.0
         n_acc = 0
         for s_off in range(0, len(idx_arr), BATCH):
-            batch_pos = idx_arr[s_off:s_off+BATCH]
-            batch_pos_t = torch.from_numpy(batch_pos).to(device)
-            w_ind_b, w_off_b, b_ind_b, b_off_b = build_batch(batch_pos_t)
-            stm_b = stm_t[batch_pos_t]
-            yb = y_t[batch_pos_t]
-            sb = sc_t[batch_pos_t]
-            hb = hs_t[batch_pos_t]
+            batch_pos = idx_arr[s_off:s_off+BATCH]   # numpy int64
+            w_ind_b, w_off_b, b_ind_b, b_off_b = build_batch(batch_pos)
+            # Метки: индексируем numpy (memmap или array) → копия батча → GPU.
+            stm_b = torch.from_numpy(np.asarray(stm_np[batch_pos], dtype=np.int64)).to(device, non_blocking=True)
+            sb = torch.from_numpy(np.asarray(sc_np[batch_pos], dtype=np.float32)).to(device, non_blocking=True)
+            if binary_mode:
+                # score-only: outcome не используется (LAMBDA=1.0), has_score=1
+                yb = torch.full((len(batch_pos),), 0.5, device=device)
+                hb = torch.ones((len(batch_pos),), device=device)
+            else:
+                yb = torch.from_numpy(np.asarray(y_np[batch_pos], dtype=np.float32)).to(device, non_blocking=True)
+                hb = torch.from_numpy(np.asarray(hs_np[batch_pos], dtype=np.float32)).to(device, non_blocking=True)
 
             pred = model(w_ind_b, w_off_b, b_ind_b, b_off_b, stm_b)
             prob = torch.sigmoid(pred)
-            sc_prob = torch.sigmoid(sb / SCORE_SCALE)
-            sc_prob = torch.where(hb > 0.5, sc_prob, yb)
+            # КРИТИЧНО: модель выдаёт оценку с точки зрения стороны на ходу
+            # (stm-POV), поэтому таргеты тоже надо привести к stm-POV.
+            # В датасете score и outcome хранятся в white-POV.
+            #   score_stm = +score_white если ход белых, иначе -score_white
+            #   outcome_stm = outcome_white если белые, иначе (1 - outcome_white)
+            stm_f = stm_b.float()                  # 0.0 white, 1.0 black
+            sb_stm = sb * (1.0 - 2.0 * stm_f)      # знак score под stm
+            yb_stm = yb * (1.0 - stm_f) + (1.0 - yb) * stm_f
+            sc_prob = torch.sigmoid(sb_stm / SCORE_SCALE)
+            sc_prob = torch.where(hb > 0.5, sc_prob, yb_stm)
             eff_lambda = LAMBDA * hb
-            target = eff_lambda * sc_prob + (1.0 - eff_lambda) * yb
+            target = eff_lambda * sc_prob + (1.0 - eff_lambda) * yb_stm
             loss = F.mse_loss(prob, target)
             if train:
                 opt.zero_grad()

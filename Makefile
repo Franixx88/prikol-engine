@@ -25,19 +25,39 @@ engine_next_bin: $(NEXT_OBJS)
 # нужны — мы тестируем ТОЛЬКО HalfKP-оценку. Но position.cpp дёргает
 # accumulator NnueAcc, поэтому всё-таки линкуем engine-next/nnue.cpp для
 # заглушки.
-HALFKP_OBJS := engine-next/attacks.o engine-next/position.o engine-next/movegen.o \
-               engine-next/nnue.o engine-next/nnue_halfkp.o engine-next/halfkp_test.o
+# HalfKP-инструменты собираются С -DUSE_HALFKP (через .hkp.o), т.к. поддержка
+# аккумулятора в position.cpp теперь под этим макросом.
+HALFKP_OBJS := engine-next/attacks.hkp.o engine-next/position.hkp.o engine-next/movegen.hkp.o \
+               engine-next/nnue.hkp.o engine-next/nnue_halfkp.hkp.o engine-next/halfkp_test.hkp.o
 
 halfkp_test: $(HALFKP_OBJS)
-	$(CXX) $(CXXFLAGS) -o halfkp_test $(HALFKP_OBJS)
+	$(CXX) $(CXXFLAGS) -DUSE_HALFKP -o halfkp_test $(HALFKP_OBJS)
 
 # Phase 3 drift test: проверка инкрементального обновления аккумулятора.
-HALFKP_DRIFT_OBJS := engine-next/attacks.o engine-next/position.o engine-next/movegen.o \
-                    engine-next/nnue.o engine-next/nnue_halfkp.o \
-                    engine-next/halfkp_drift_test.o
+HALFKP_DRIFT_OBJS := engine-next/attacks.hkp.o engine-next/position.hkp.o engine-next/movegen.hkp.o \
+                    engine-next/nnue.hkp.o engine-next/nnue_halfkp.hkp.o \
+                    engine-next/halfkp_drift_test.hkp.o
 
 halfkp_drift_test: $(HALFKP_DRIFT_OBJS)
-	$(CXX) $(CXXFLAGS) -o halfkp_drift_test $(HALFKP_DRIFT_OBJS)
+	$(CXX) $(CXXFLAGS) -DUSE_HALFKP -o halfkp_drift_test $(HALFKP_DRIFT_OBJS)
+
+# Полноценный движок с HalfKP-eval (через -DUSE_HALFKP). Отдельная сборка в
+# свою папку obj, чтобы не пересекаться с обычными engine-next/*.o.
+HALFKP_ENG_SRCS := engine-next/attacks.cpp engine-next/position.cpp \
+                  engine-next/movegen.cpp engine-next/eval.cpp \
+                  engine-next/search.cpp engine-next/nnue.cpp \
+                  engine-next/nnue_halfkp.cpp engine-next/uci.cpp
+HALFKP_ENG_OBJS := $(HALFKP_ENG_SRCS:.cpp=.hkp.o)
+
+%.hkp.o: %.cpp
+	$(CXX) $(CXXFLAGS) -DUSE_HALFKP -c $< -o $@
+
+engine_halfkp_bin: $(HALFKP_ENG_OBJS)
+	$(CXX) $(CXXFLAGS) -DUSE_HALFKP -o engine_halfkp_bin $(HALFKP_ENG_OBJS)
+
+clean-halfkp:
+	rm -f $(HALFKP_ENG_OBJS) engine_halfkp_bin halfkp_test halfkp_drift_test \
+	      engine-next/nnue_halfkp.o engine-next/halfkp_test.o engine-next/halfkp_drift_test.o
 
 tuner: $(CORE_OBJ) engine/tuner.o
 	$(CXX) $(CXXFLAGS) -o tuner $(CORE_OBJ) engine/tuner.o

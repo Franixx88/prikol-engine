@@ -49,7 +49,12 @@ def halfkp_features(board):
 def quantized_eval(state, w_feats, b_feats, stm):
     """Воспроизводит квантованную арифметику nnue_halfkp.cpp в numpy.
     Должна давать ТОТ ЖЕ int cp что C++."""
-    l1_w_f = state["l1.weight"].cpu().numpy()   # (N_FEATURES, H) float
+    l1_w_f = state["l1.weight"].cpu().numpy().copy()   # (N_FEATURES, H) float
+    # Тот же коалесценс факторизации что в экспорте (real += virtual[f%640]).
+    if "l1_virtual.weight" in state:
+        vw = state["l1_virtual.weight"].cpu().numpy()
+        import numpy as _np
+        l1_w_f += vw[_np.arange(l1_w_f.shape[0]) % vw.shape[0]]
     l1_b_f = state["l1_bias"].cpu().numpy()      # (H,)
     out_w_f = state["out.weight"].cpu().numpy()  # (1, 2H)
     out_b_f = float(state["out.bias"].cpu().numpy()[0])
@@ -88,7 +93,11 @@ def quantized_eval(state, w_feats, b_feats, stm):
 
     sum64 += int(out_b_f * SCALE1 * SCALE2)
 
-    cp = int((sum64 * int(OUTPUT_SCALE)) // (SCALE1 * SCALE2))
+    # C++ делает (int)(int64/int64) — усечение К НУЛЮ. Python // округляет
+    # вниз (к −∞), что даёт −1 на отрицательных. Воспроизводим усечение.
+    num = sum64 * int(OUTPUT_SCALE)
+    den = SCALE1 * SCALE2
+    cp = num // den if num >= 0 else -((-num) // den)
     return cp
 
 

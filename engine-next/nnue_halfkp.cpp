@@ -3,6 +3,13 @@
 #include <cstring>
 #include <algorithm>
 
+#if defined(__AVX2__)
+  #include <immintrin.h>
+  #define HKP_AVX2 1
+#else
+  #define HKP_AVX2 0
+#endif
+
 namespace chess {
 
 bool halfkp_available() {
@@ -17,8 +24,18 @@ void HalfKPAcc::add_idx(int feat_idx, bool perspective_white) {
 #if NNUE_HKP_HAS_WEIGHTS
     int32_t* dst = perspective_white ? w : b;
     const int16_t* row = NNUE_HKP_L1_W[feat_idx];
+  #if HKP_AVX2
+    static_assert(NNUE_HKP_HIDDEN % 8 == 0, "AVX2 requires HIDDEN % 8 == 0");
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
+        __m256i a   = _mm256_loadu_si256((const __m256i*)&dst[i]);
+        __m128i w16 = _mm_loadu_si128((const __m128i*)&row[i]);
+        a = _mm256_add_epi32(a, _mm256_cvtepi16_epi32(w16));
+        _mm256_storeu_si256((__m256i*)&dst[i], a);
+    }
+  #else
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
         dst[i] += (int32_t)row[i];
+  #endif
 #else
     (void)feat_idx; (void)perspective_white;
 #endif
@@ -28,8 +45,18 @@ void HalfKPAcc::sub_idx(int feat_idx, bool perspective_white) {
 #if NNUE_HKP_HAS_WEIGHTS
     int32_t* dst = perspective_white ? w : b;
     const int16_t* row = NNUE_HKP_L1_W[feat_idx];
+  #if HKP_AVX2
+    static_assert(NNUE_HKP_HIDDEN % 8 == 0, "AVX2 requires HIDDEN % 8 == 0");
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
+        __m256i a   = _mm256_loadu_si256((const __m256i*)&dst[i]);
+        __m128i w16 = _mm_loadu_si128((const __m128i*)&row[i]);
+        a = _mm256_sub_epi32(a, _mm256_cvtepi16_epi32(w16));
+        _mm256_storeu_si256((__m256i*)&dst[i], a);
+    }
+  #else
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
         dst[i] -= (int32_t)row[i];
+  #endif
 #else
     (void)feat_idx; (void)perspective_white;
 #endif
@@ -119,20 +146,40 @@ int halfkp_eval_from_acc(const HalfKPAcc& acc, Color stm) {
     const int32_t* theirs_acc = (stm == WHITE) ? acc.b : acc.w;
 
     int64_t sum = 0;
-    // ours
+  #if HKP_AVX2
+    static_assert(NNUE_HKP_HIDDEN % 8 == 0, "AVX2 requires HIDDEN % 8 == 0");
+    const __m256i lo = _mm256_setzero_si256();
+    const __m256i hi = _mm256_set1_epi32(NNUE_HKP_SCALE1);
+    __m256i acc_sum = _mm256_setzero_si256();
+    // ours: out_w[0..HIDDEN)
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
+        __m256i a = _mm256_loadu_si256((const __m256i*)&ours_acc[i]);
+        a = _mm256_min_epi32(_mm256_max_epi32(a, lo), hi);
+        __m128i w16 = _mm_loadu_si128((const __m128i*)&NNUE_HKP_OUT_W[i]);
+        acc_sum = _mm256_add_epi32(acc_sum, _mm256_mullo_epi32(a, _mm256_cvtepi16_epi32(w16)));
+    }
+    // theirs: out_w[HIDDEN..2*HIDDEN)
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
+        __m256i a = _mm256_loadu_si256((const __m256i*)&theirs_acc[i]);
+        a = _mm256_min_epi32(_mm256_max_epi32(a, lo), hi);
+        __m128i w16 = _mm_loadu_si128((const __m128i*)&NNUE_HKP_OUT_W[NNUE_HKP_HIDDEN + i]);
+        acc_sum = _mm256_add_epi32(acc_sum, _mm256_mullo_epi32(a, _mm256_cvtepi16_epi32(w16)));
+    }
+    alignas(32) int32_t tmp[8];
+    _mm256_store_si256((__m256i*)tmp, acc_sum);
+    sum = (int64_t)tmp[0]+tmp[1]+tmp[2]+tmp[3]+tmp[4]+tmp[5]+tmp[6]+tmp[7];
+  #else
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i) {
         int32_t a = ours_acc[i];
-        if (a < 0) a = 0;
-        else if (a > NNUE_HKP_SCALE1) a = NNUE_HKP_SCALE1;
+        if (a < 0) a = 0; else if (a > NNUE_HKP_SCALE1) a = NNUE_HKP_SCALE1;
         sum += (int64_t)a * (int64_t)NNUE_HKP_OUT_W[i];
     }
-    // theirs
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i) {
         int32_t a = theirs_acc[i];
-        if (a < 0) a = 0;
-        else if (a > NNUE_HKP_SCALE1) a = NNUE_HKP_SCALE1;
+        if (a < 0) a = 0; else if (a > NNUE_HKP_SCALE1) a = NNUE_HKP_SCALE1;
         sum += (int64_t)a * (int64_t)NNUE_HKP_OUT_W[NNUE_HKP_HIDDEN + i];
     }
+  #endif
     sum += (int64_t)(NNUE_HKP_OUT_B * NNUE_HKP_SCALE1 * NNUE_HKP_SCALE2);
     // Возвращаем cp с точки зрения side-to-move (как и старый nnue_eval, но
     // именно для stm — позднее в eval.cpp перевернём для white-POV если нужно).

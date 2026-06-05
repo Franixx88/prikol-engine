@@ -444,6 +444,18 @@ int evaluate(const Position& p) {
     int hc_score_white = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
 
     int final_white;
+#ifdef USE_HALFKP
+    // HalfKP-сборка: 80% HalfKP + 20% HCE — тот же рецепт что в NEXT 0.2.
+    // Чистый HalfKP на 10M lichess слеп к материалу (sigmoid-компрессия
+    // больших перевесов); HCE-доля возвращает материальную опору и резко
+    // улучшает отсечения в поиске.
+    if (halfkp_available()) {
+        int hkp_stm = halfkp_eval_from_acc(p.halfkp_acc, p.stm);
+        int hkp_white = (p.stm == WHITE) ? hkp_stm : -hkp_stm;
+        final_white = (8 * hkp_white + 2 * hc_score_white) / 10;
+        return (p.stm == WHITE) ? final_white : -final_white;
+    }
+#endif
     if (nnue_available()) {
         int nn_score_white = nnue_eval(p);
         // NEXT: пока NNUE не превзойдёт HCE в одиночку — оставляем тот же
