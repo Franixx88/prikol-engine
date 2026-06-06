@@ -25,24 +25,23 @@ HALFKP_BIN = ROOT / "halfkp_test"
 SCALE1 = 64
 SCALE2 = 64
 OUTPUT_SCALE = 200.0
-N_FEATURES = 40960
+N_FEATURES = 49152  # HalfKA
 
 
 def halfkp_features(board):
-    """Та же логика что в train_nnue_halfkp.py."""
+    """Та же логика что в train_nnue_halfkp.py (HalfKA: короли — фичи)."""
     wk = board.king(chess.WHITE)
     bk = board.king(chess.BLACK)
     bk_mirror = bk ^ 56
-    pt_idx = {chess.PAWN: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3, chess.QUEEN: 4}
+    pt_idx = {chess.PAWN: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3,
+              chess.QUEEN: 4, chess.KING: 5}
     w_feats, b_feats = [], []
     for sq, piece in board.piece_map().items():
-        if piece.piece_type == chess.KING:
-            continue
         pt = pt_idx[piece.piece_type]
         w_color_rel = 0 if piece.color == chess.WHITE else 1
-        w_feats.append(wk * 640 + (pt * 2 + w_color_rel) * 64 + sq)
+        w_feats.append(wk * 768 + (pt * 2 + w_color_rel) * 64 + sq)
         b_color_rel = 0 if piece.color == chess.BLACK else 1
-        b_feats.append(bk_mirror * 640 + (pt * 2 + b_color_rel) * 64 + (sq ^ 56))
+        b_feats.append(bk_mirror * 768 + (pt * 2 + b_color_rel) * 64 + (sq ^ 56))
     return w_feats, b_feats, (0 if board.turn == chess.WHITE else 1)
 
 

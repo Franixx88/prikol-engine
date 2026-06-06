@@ -325,8 +325,7 @@ void Position::make_move(const Move& m) {
                 Piece p = board[sq];
                 if (!p) continue;
                 PieceType pt2 = type_of(p);
-                if (pt2 == KING) continue;
-                int p_type = (int)pt2 - 1;
+                int p_type = (int)pt2 - 1;   // HalfKA: 0=P..4=Q, 5=K (король включён)
                 Color pc = color_of(p);
                 int idx;
                 if (wk_moved) {

@@ -37,7 +37,7 @@ LAMBDA = float(os.environ.get("NNUE_LAMBDA", "0.8"))
 SCORE_SCALE = float(os.environ.get("NNUE_SCORE_SCALE", "400.0"))
 
 K_SCALE = 200.0   # cp шкала на выходе квантованной сети
-N_FEATURES = 40960
+N_FEATURES = 49152  # HalfKA: 64*12*64
 N_PIECE_TYPES = 5  # PAWN..QUEEN, king не в фичах
 
 
@@ -56,21 +56,21 @@ def halfkp_features(board: chess.Board):
         return None, None, None
     bk_mirror = bk ^ 56  # mirror по рангу для black-POV
 
-    pt_idx = {chess.PAWN: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3, chess.QUEEN: 4}
+    # HalfKA: короли — тоже фичи (KING:5). 6 типов × 2 цвета = 12, блок 768.
+    pt_idx = {chess.PAWN: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3,
+              chess.QUEEN: 4, chess.KING: 5}
 
     w_feats = []
     b_feats = []
     for sq, piece in board.piece_map().items():
-        if piece.piece_type == chess.KING:
-            continue
         pt = pt_idx[piece.piece_type]
         # White POV: own = white pieces. p_color_rel = 0 если piece белого цвета.
         w_color_rel = 0 if piece.color == chess.WHITE else 1
-        w_idx = wk * 640 + (pt * 2 + w_color_rel) * 64 + sq
+        w_idx = wk * 768 + (pt * 2 + w_color_rel) * 64 + sq
         w_feats.append(w_idx)
         # Black POV: own = black pieces. Зеркалим доску.
         b_color_rel = 0 if piece.color == chess.BLACK else 1
-        b_idx = bk_mirror * 640 + (pt * 2 + b_color_rel) * 64 + (sq ^ 56)
+        b_idx = bk_mirror * 768 + (pt * 2 + b_color_rel) * 64 + (sq ^ 56)
         b_feats.append(b_idx)
 
     stm = 0 if board.turn == chess.WHITE else 1
@@ -159,8 +159,8 @@ def load_dataset(path):
 # --- Модель --------------------------------------------------------------
 
 # Виртуальные (король-независимые) фичи для факторизации: (piece_type, color, sq).
-# real_idx = king_sq*640 + virtual_idx  ⇒  virtual_idx = real_idx % 640.
-N_VIRTUAL = 640
+# real_idx = king_sq*768 + virtual_idx  ⇒  virtual_idx = real_idx % 768.
+N_VIRTUAL = 768  # HalfKA: 12*64 (король-независимая компонента)
 FACTORIZE = os.environ.get("NNUE_FACTORIZE", "1") == "1"
 
 class HalfKPNet(nn.Module):
@@ -213,7 +213,7 @@ def export_weights_c(model, path):
         vw = state["l1_virtual.weight"].cpu().numpy()   # (640, H)
         idx = np.arange(N_FEATURES) % N_VIRTUAL
         l1_w += vw[idx]
-        print(f"Факторизация слита: virtual (640×H) → real ({N_FEATURES}×H)")
+        print(f"Факторизация слита: virtual (768×H) → real ({N_FEATURES}×H)")
     l1_b = state["l1_bias"].cpu().numpy()         # (H,)
     out_w = state["out.weight"].cpu().numpy()     # (1, 2H)
     out_b = state["out.bias"].cpu().numpy()       # (1,)

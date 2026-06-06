@@ -22,7 +22,8 @@ IN = sys.argv[1]
 PREFIX = sys.argv[2]
 LIMIT = int(sys.argv[3]) if len(sys.argv) > 3 else 0  # 0 = всё
 
-PT_IDX = {chess.PAWN:0, chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4}
+# HalfKA: короли — тоже фичи (KING:5). Блок на короля = 12*64 = 768.
+PT_IDX = {chess.PAWN:0, chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4, chess.KING:5}
 CHUNK = 1_000_000  # позиций на флаш
 
 def halfkp_feats(board):
@@ -32,13 +33,11 @@ def halfkp_feats(board):
     bkm = bk ^ 56
     wf = []; bf = []
     for sq, pc in board.piece_map().items():
-        if pc.piece_type == chess.KING:
-            continue
         pt = PT_IDX[pc.piece_type]
         wcr = 0 if pc.color == chess.WHITE else 1
-        wf.append(wk * 640 + (pt*2 + wcr)*64 + sq)
+        wf.append(wk * 768 + (pt*2 + wcr)*64 + sq)
         bcr = 0 if pc.color == chess.BLACK else 1
-        bf.append(bkm * 640 + (pt*2 + bcr)*64 + (sq ^ 56))
+        bf.append(bkm * 768 + (pt*2 + bcr)*64 + (sq ^ 56))
     return wf, bf, (0 if board.turn == chess.WHITE else 1)
 
 def main():

@@ -10,7 +10,7 @@
 #else
   namespace chess {
     constexpr int NNUE_HKP_HIDDEN = 256;
-    constexpr int NNUE_HKP_FEATURES = 40960;
+    constexpr int NNUE_HKP_FEATURES = 49152;  // HalfKA: 64*12*64
     constexpr int NNUE_HKP_SCALE1 = 64;
     constexpr int NNUE_HKP_SCALE2 = 64;
     constexpr float NNUE_HKP_OUTPUT_SCALE = 200.0f;
@@ -48,10 +48,10 @@ void halfkp_active_features(const Position& pos,
                             int* out_w, int& n_w,
                             int* out_b, int& n_b);
 
-// Конвертация (king_sq, piece_sq, piece_type 0..4, piece_color_rel 0/1) → idx.
-// king_sq, piece_sq в [0,63]; piece_type 0=P,1=N,2=B,3=R,4=Q; color_rel 0=our,1=their.
+// Конвертация (king_sq, piece_sq, piece_type 0..5, piece_color_rel 0/1) → idx.
+// HalfKA: piece_type 0=P,1=N,2=B,3=R,4=Q,5=K (король — тоже фича); блок 768.
 inline int halfkp_feature_idx(int king_sq, int piece_sq, int piece_type, int color_rel) {
-    return king_sq * 640 + (piece_type * 2 + color_rel) * 64 + piece_sq;
+    return king_sq * 768 + (piece_type * 2 + color_rel) * 64 + piece_sq;
 }
 
 // Оценка из готового аккумулятора. stm — сторона на ходу.

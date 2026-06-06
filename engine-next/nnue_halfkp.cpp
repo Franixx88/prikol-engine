@@ -66,7 +66,7 @@ void halfkp_piece_features(int wk_sq, int bk_sq, int sq, int piece_encoded,
                            int& out_w_idx, int& out_b_idx) {
     // piece_encoded — это Piece enum: c*8 + pt (c=0/1, pt=1..6)
     int pt = piece_encoded & 7;
-    if (pt == KING || pt == PT_NONE) {
+    if (pt == PT_NONE) {   // HalfKA: король — валидная фича, пропускаем только пустые
         out_w_idx = -1;
         out_b_idx = -1;
         return;
@@ -98,8 +98,7 @@ void halfkp_active_features(const Position& pos,
         Piece p = pos.board[sq];
         if (p == NO_PIECE) continue;
         PieceType pt = type_of(p);
-        if (pt == KING) continue;
-        int p_type = (int)pt - 1;  // 0=P..4=Q
+        int p_type = (int)pt - 1;  // HalfKA: 0=P..4=Q, 5=K (король включён)
         Color pc = color_of(p);
 
         // White POV: own = white. color_rel = 0 если piece белый.
