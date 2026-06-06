@@ -291,10 +291,6 @@ def main():
     else:
         w_ind_np, w_off_np, b_ind_np, b_off_np, y_np, sc_np, hs_np, stm_np = load_dataset(DATASET)
         n = len(y_np)
-    perm = np.random.permutation(n)
-    cut = int(n * 0.95)
-    train_pos = perm[:cut]
-    val_pos = perm[cut:]
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Устройство: {device}  HIDDEN={HIDDEN}  EPOCHS={EPOCHS}  BATCH={BATCH}")
@@ -324,63 +320,102 @@ def main():
         ind_local = ind_np[flat_src]
         return ind_local, out_off
 
-    def build_batch(idx):
-        """idx — numpy int64 (B,). Возвращает GPU-тензоры для модели.
-        Индексы кастуем int32→int64 (EmbeddingBag требует Long)."""
-        w_ind_local, w_off_local = gather_ragged(w_ind_np, w_off_np, idx)
-        b_ind_local, b_off_local = gather_ragged(b_ind_np, b_off_np, idx)
-        return (torch.from_numpy(w_ind_local).long().to(device, non_blocking=True),
-                torch.from_numpy(w_off_local).to(device, non_blocking=True),
-                torch.from_numpy(b_ind_local).long().to(device, non_blocking=True),
-                torch.from_numpy(b_off_local).to(device, non_blocking=True))
+    def run_batch(idx, arrays, train):
+        """Один батч. arrays = (w_ind, w_off, b_ind, b_off, sc, stm, y, hs) —
+        numpy-массивы (полные в in-memory режиме, или локальные для блока в
+        чанковом). idx — локальные индексы позиций в этих массивах."""
+        w_ind, w_off, b_ind, b_off, sc, stm, y, hs = arrays
+        w_il, w_ol = gather_ragged(w_ind, w_off, idx)
+        b_il, b_ol = gather_ragged(b_ind, b_off, idx)
+        w_ind_b = torch.from_numpy(w_il).long().to(device, non_blocking=True)
+        w_off_b = torch.from_numpy(w_ol).to(device, non_blocking=True)
+        b_ind_b = torch.from_numpy(b_il).long().to(device, non_blocking=True)
+        b_off_b = torch.from_numpy(b_ol).to(device, non_blocking=True)
+        stm_b = torch.from_numpy(np.asarray(stm[idx], dtype=np.int64)).to(device, non_blocking=True)
+        sb = torch.from_numpy(np.asarray(sc[idx], dtype=np.float32)).to(device, non_blocking=True)
+        if y is None:   # score-only (бинарный режим): outcome не используется
+            yb = torch.full((len(idx),), 0.5, device=device)
+            hb = torch.ones((len(idx),), device=device)
+        else:
+            yb = torch.from_numpy(np.asarray(y[idx], dtype=np.float32)).to(device, non_blocking=True)
+            hb = torch.from_numpy(np.asarray(hs[idx], dtype=np.float32)).to(device, non_blocking=True)
 
-    def run_epoch(idx_arr, train=True):
+        pred = model(w_ind_b, w_off_b, b_ind_b, b_off_b, stm_b)
+        prob = torch.sigmoid(pred)
+        # Таргеты в stm-POV (модель stm-relative; в данных score/outcome white-POV).
+        stm_f = stm_b.float()
+        sb_stm = sb * (1.0 - 2.0 * stm_f)
+        yb_stm = yb * (1.0 - stm_f) + (1.0 - yb) * stm_f
+        sc_prob = torch.sigmoid(sb_stm / SCORE_SCALE)
+        sc_prob = torch.where(hb > 0.5, sc_prob, yb_stm)
+        eff_lambda = LAMBDA * hb
+        target = eff_lambda * sc_prob + (1.0 - eff_lambda) * yb_stm
+        loss = F.mse_loss(prob, target)
+        if train:
+            opt.zero_grad(); loss.backward(); opt.step()
+        return loss.item() * len(idx), len(idx)
+
+    def load_block(p0, p1):
+        """Материализует позиции [p0,p1) с диска в RAM ПОСЛЕДОВАТЕЛЬНЫМ чтением
+        (memmap-срез). Офсеты ребейзятся к 0. Это ключ: вместо random-доступа по
+        всему бинарю (своп-смерть на данных > RAM) — последовательные блоки."""
+        ws, we = int(w_off_np[p0]), int(w_off_np[p1])
+        bs, be = int(b_off_np[p0]), int(b_off_np[p1])
+        w_ind_blk = np.array(w_ind_np[ws:we])
+        w_off_blk = np.array(w_off_np[p0:p1 + 1]) - ws   # длина (p1-p0)+1, начинается с 0
+        b_ind_blk = np.array(b_ind_np[bs:be])
+        b_off_blk = np.array(b_off_np[p0:p1 + 1]) - bs
+        sc_blk = np.array(sc_np[p0:p1])
+        stm_blk = np.array(stm_np[p0:p1])
+        y_blk = None if binary_mode else np.array(y_np[p0:p1])
+        hs_blk = None if binary_mode else np.array(hs_np[p0:p1])
+        return (w_ind_blk, w_off_blk, b_ind_blk, b_off_blk, sc_blk, stm_blk, y_blk, hs_blk)
+
+    def epoch_inmemory(idx_arr, train):
         model.train(train)
-        total_loss = 0.0
-        n_acc = 0
-        for s_off in range(0, len(idx_arr), BATCH):
-            batch_pos = idx_arr[s_off:s_off+BATCH]   # numpy int64
-            w_ind_b, w_off_b, b_ind_b, b_off_b = build_batch(batch_pos)
-            # Метки: индексируем numpy (memmap или array) → копия батча → GPU.
-            stm_b = torch.from_numpy(np.asarray(stm_np[batch_pos], dtype=np.int64)).to(device, non_blocking=True)
-            sb = torch.from_numpy(np.asarray(sc_np[batch_pos], dtype=np.float32)).to(device, non_blocking=True)
-            if binary_mode:
-                # score-only: outcome не используется (LAMBDA=1.0), has_score=1
-                yb = torch.full((len(batch_pos),), 0.5, device=device)
-                hb = torch.ones((len(batch_pos),), device=device)
-            else:
-                yb = torch.from_numpy(np.asarray(y_np[batch_pos], dtype=np.float32)).to(device, non_blocking=True)
-                hb = torch.from_numpy(np.asarray(hs_np[batch_pos], dtype=np.float32)).to(device, non_blocking=True)
+        arrays = (w_ind_np, w_off_np, b_ind_np, b_off_np, sc_np, stm_np, y_np, hs_np)
+        tot = 0.0; cnt = 0
+        for s in range(0, len(idx_arr), BATCH):
+            l, c = run_batch(idx_arr[s:s+BATCH], arrays, train)
+            tot += l; cnt += c
+        return tot / max(cnt, 1)
 
-            pred = model(w_ind_b, w_off_b, b_ind_b, b_off_b, stm_b)
-            prob = torch.sigmoid(pred)
-            # КРИТИЧНО: модель выдаёт оценку с точки зрения стороны на ходу
-            # (stm-POV), поэтому таргеты тоже надо привести к stm-POV.
-            # В датасете score и outcome хранятся в white-POV.
-            #   score_stm = +score_white если ход белых, иначе -score_white
-            #   outcome_stm = outcome_white если белые, иначе (1 - outcome_white)
-            stm_f = stm_b.float()                  # 0.0 white, 1.0 black
-            sb_stm = sb * (1.0 - 2.0 * stm_f)      # знак score под stm
-            yb_stm = yb * (1.0 - stm_f) + (1.0 - yb) * stm_f
-            sc_prob = torch.sigmoid(sb_stm / SCORE_SCALE)
-            sc_prob = torch.where(hb > 0.5, sc_prob, yb_stm)
-            eff_lambda = LAMBDA * hb
-            target = eff_lambda * sc_prob + (1.0 - eff_lambda) * yb_stm
-            loss = F.mse_loss(prob, target)
+    def epoch_chunked(p_start, p_end, train, block_size):
+        model.train(train)
+        tot = 0.0; cnt = 0
+        blocks = [(s, min(s + block_size, p_end)) for s in range(p_start, p_end, block_size)]
+        if train:
+            np.random.shuffle(blocks)        # порядок блоков случаен между эпохами
+        for (b0, b1) in blocks:
+            arrays = load_block(b0, b1)       # последовательное чтение блока в RAM
+            local = np.arange(b1 - b0, dtype=np.int64)
             if train:
-                opt.zero_grad()
-                loss.backward()
-                opt.step()
-            total_loss += loss.item() * len(batch_pos)
-            n_acc += len(batch_pos)
-        return total_loss / max(n_acc, 1)
+                np.random.shuffle(local)      # шаффл ВНУТРИ блока
+            for s in range(0, len(local), BATCH):
+                l, c = run_batch(local[s:s+BATCH], arrays, train)
+                tot += l; cnt += c
+        return tot / max(cnt, 1)
+
+    # Разбивка train/val и выбор стратегии эпохи.
+    if binary_mode:
+        BLOCK = int(os.environ.get("NNUE_BLOCK", "4000000"))   # ~4M поз ≈ 600МБ/блок
+        val_n = max(BATCH, n // 20)                            # 5% хвоста на валидацию
+        train_end = n - val_n
+        print(f"Чанковый режим: блок {BLOCK} поз, train [0,{train_end}), val [{train_end},{n})")
+        run_train = lambda: epoch_chunked(0, train_end, True, BLOCK)
+        run_val   = lambda: epoch_chunked(train_end, n, False, val_n)
+    else:
+        perm = np.random.permutation(n)
+        cut = int(n * 0.95)
+        train_pos, val_pos = perm[:cut], perm[cut:]
+        run_train = lambda: (np.random.shuffle(train_pos), epoch_inmemory(train_pos, True))[1]
+        run_val   = lambda: epoch_inmemory(val_pos, False)
 
     best_val = 1e9
     for ep in range(1, EPOCHS + 1):
-        np.random.shuffle(train_pos)
-        tr = run_epoch(train_pos, train=True)
+        tr = run_train()
         with torch.no_grad():
-            va = run_epoch(val_pos, train=False)
+            va = run_val()
         sched.step()
         flag = ""
         if va < best_val:
