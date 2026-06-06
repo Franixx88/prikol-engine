@@ -34,7 +34,7 @@ PrikolEngine — самописный движок на C++17, **с нуля, б
 | [1. Доска](01-board-representation.md) | Bitboards, представление позиции | round-trip FEN, popcount |
 | [2. Генерация ходов](02-move-generation.md) | pseudo-legal → legal, make/unmake | **perft** |
 | [3. Поиск](03-search.md) | minimax, alpha-beta, углубление, квалесценция | видит мат, рост узлов |
-| 4. Сильный поиск | PVS, LMR, null-move, TT, ordering | играет прилично |
+| [4. Ускорители поиска](04-search-accelerators.md) | PVS, LMR, null-move, TT, история, extensions | EBF ≈ 2 |
 | 5. Оценка HCE | tapered PST, king safety, структура | ~2000 |
 | 6. NNUE | инкрементальный аккумулятор, квантизация, AVX2 | сильнее |
 | 7. Современная архитектура | HalfKP, перспективы, факторизация | ~2800 |
