@@ -48,3 +48,43 @@ games.pgn
 # Coredumps
 core
 core.*
+
+# === NEXT-эра: рантайм и экспериментальный мусор ===
+*.log
+*.pid
+*.err
+*.pgn
+*.d
+engine-next/*.o
+engine-next/*.hkp.o
+engine_next_bin
+engine_next_*_bin
+engine_halfkp_bin
+halfkp_test
+halfkp_drift_test
+ch1_check
+prikolengine
+
+# бинарные фича-дампы и намайненное (регенерируются скриптами)
+feat*.wfeat
+feat*.woff
+feat*.bfeat
+feat*.boff
+feat*.score
+feat*.stm
+feat*.meta.json
+mined*.epd
+.shuffle_bkt/
+
+# скачанные датасеты
+lichess_data/
+test80_data/
+
+# чекпойнты тренера
+nnue_halfkp*.pt
+
+# локальные архивы весов (большие; актуальные веса коммитятся явно)
+engine-next/nnue_weights_halfkp_*.h
+
+# логи бота
+lichess_bot_auto_logs/
