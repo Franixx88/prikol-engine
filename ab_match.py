@@ -14,11 +14,21 @@ import chess.engine
 from match_state import MatchState
 
 ROOT = Path(__file__).parent
-BB = ROOT / "engine_bin"
-MB = ROOT / "legacy_mailbox/engine_bin"
 
 GAMES = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 MOVETIME = int(sys.argv[2]) if len(sys.argv) > 2 else 300
+# Опциональные пути к бинарникам (3-й и 4-й аргументы). По умолчанию — старая
+# пара BB vs mailbox для обратной совместимости.
+# Относительные пути резолвятся от папки этого скрипта, а не от cwd, — чтобы
+# `./engine_next_xxx_bin` работало одинаково из любого места.
+def _resolve(p):
+    pp = Path(p)
+    return pp if pp.is_absolute() else (ROOT / pp).resolve()
+BB = _resolve(sys.argv[3]) if len(sys.argv) > 3 else ROOT / "engine_bin"
+MB = _resolve(sys.argv[4]) if len(sys.argv) > 4 else ROOT / "legacy_mailbox/engine_bin"
+# PGN всех партий (для ACPL-анализа). Перезаписываем при старте матча.
+PGN_OUT = Path(sys.argv[5]) if len(sys.argv) > 5 else ROOT / "ab_match.pgn"
+open(PGN_OUT, "w").close()
 
 OPENINGS = [
     chess.STARTING_FEN,
@@ -42,12 +52,28 @@ def play(white, black, fen, mt, state, us_white, game_idx, games_total):
         try:
             r = eng.play(b, chess.engine.Limit(time=mt / 1000))
         except Exception as e:
-            return ("0-1" if b.turn == chess.WHITE else "1-0"), str(e)
+            return ("0-1" if b.turn == chess.WHITE else "1-0"), str(e), b
         if r.move is None:
             break
         b.push(r.move)
         state.push_move(b, r.move)
-    return b.result(claim_draw=True), None
+    return b.result(claim_draw=True), None, b
+
+
+def save_pgn(path, board, white_name, black_name, result, opening_fen, round_i):
+    """Дописывает партию в PGN-файл (для последующего ACPL-анализа)."""
+    import chess.pgn
+    game = chess.pgn.Game.from_board(board)
+    game.headers["Event"] = "ab_match"
+    game.headers["Round"] = str(round_i)
+    game.headers["White"] = white_name
+    game.headers["Black"] = black_name
+    game.headers["Result"] = result
+    if opening_fen != chess.STARTING_FEN:
+        game.headers["FEN"] = opening_fen
+        game.headers["SetUp"] = "1"
+    with open(path, "a") as f:
+        f.write(str(game) + "\n\n")
 
 
 def elo_diff(score):
@@ -71,11 +97,16 @@ for i in range(GAMES):
         print(f"Не стартовал движок: {e}"); break
 
     w, b = (bb, mb) if bb_white else (mb, bb)
-    result, err = play(w, b, fen, MOVETIME, state, bb_white, i + 1, GAMES)
+    result, err, final_board = play(w, b, fen, MOVETIME, state, bb_white, i + 1, GAMES)
     try: bb.quit()
     except: pass
     try: mb.quit()
     except: pass
+
+    # Сохраняем PGN (имена сторон — по бинарникам, для ACPL-анализа).
+    wname = (BB.name if bb_white else MB.name)
+    bname = (MB.name if bb_white else BB.name)
+    save_pgn(PGN_OUT, final_board, str(wname), str(bname), result, fen, i + 1)
 
     if result == "1-0":
         if bb_white: wins += 1

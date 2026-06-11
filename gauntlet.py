@@ -17,7 +17,12 @@ import chess.engine
 from match_state import MatchState
 
 ROOT = Path(__file__).parent
-ENGINE = ROOT / "engine_bin"
+# 5-й аргумент — путь к тестируемому движку. По умолчанию engine_bin (0.2).
+# Относительные пути резолвятся от папки скрипта.
+def _resolve_engine(p):
+    pp = Path(p)
+    return pp if pp.is_absolute() else (ROOT / pp).resolve()
+ENGINE = _resolve_engine(sys.argv[5]) if len(sys.argv) > 5 else ROOT / "engine_bin"
 
 SF_ARG = sys.argv[1] if len(sys.argv) > 1 else "2200"
 # Формат: "2200" → UCI_Elo=2200, "skill15" → Skill Level=15 (стабильнее, не крашит)
@@ -84,15 +89,20 @@ def main():
         tc_str = f"movetime={PRIKOL_MS}ms"
     else:
         tc_str = f"Prikol={PRIKOL_MS}ms  Stockfish={SF_MS}ms"
-    print(f"Prikol vs Stockfish(Elo={SF_ELO}), {GAMES} игр, {tc_str}")
+    sf_label = "FULL" if (SF_ELO == 0 and not USE_SKILL) else str(SF_ELO)
+    print(f"Prikol vs Stockfish(Elo={sf_label}), {GAMES} игр, {tc_str}")
 
-    state = MatchState("Prikol", f"SF@{SF_ELO}", "PrikolEngine", f"Stockfish (Elo={SF_ELO})")
+    state = MatchState("Prikol", f"SF@{sf_label}", "PrikolEngine", f"Stockfish (Elo={sf_label})")
     print("-" * 60)
 
     def open_sf():
         eng = chess.engine.SimpleEngine.popen_uci("stockfish")
         if USE_SKILL:
             eng.configure({"Skill Level": SF_LEVEL})
+        elif SF_ELO == 0:
+            # Полная сила: никакого ослабления, только тайм-гандикап через SF_MS.
+            # UCI_LimitStrength оставляем False (дефолт).
+            pass
         else:
             eng.configure({"UCI_LimitStrength": True, "UCI_Elo": SF_ELO})
         return eng
@@ -170,10 +180,22 @@ def main():
     print("-" * 60)
     n = wins + draws + losses
     score = (wins + 0.5 * draws) / max(n, 1)
-    est = estimate_elo(SF_ELO, wins, draws, losses)
     print(f"Итог: +{wins} ={draws} -{losses}  ({score*100:.1f}%)")
-    print(f"Оценочный Эло Prikol ≈ {est:.0f}  "
-          f"(против SF@{SF_ELO})")
+    if SF_ELO == 0 and not USE_SKILL:
+        # Полная сила SF с тайм-гандикапом — абсолютная калибровка невозможна
+        # без знания эффективного Эло SF на данном movetime. Печатаем счёт и
+        # дельту относительно 50%, чтобы можно было сравнивать движки между
+        # собой по этому же бенчмарку.
+        diff = -400 * math.log10(1 / max(0.001, min(0.999, score)) - 1)
+        print(f"Дельта Эло (Prikol − SF_full@{SF_MS}ms): {diff:+.0f}  "
+              f"(полная сила SF, тайм-гандикап)")
+    else:
+        est = estimate_elo(SF_ELO, wins, draws, losses)
+        if est is None:
+            print(f"Оценочный Эло Prikol ≈ — (нет партий)")
+        else:
+            print(f"Оценочный Эло Prikol ≈ {est:.0f}  "
+                  f"(против SF@{SF_ELO})")
 
 if __name__ == "__main__":
     main()

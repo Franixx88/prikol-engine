@@ -82,15 +82,13 @@ static void gen_pawn_moves(const Position& p, MoveList& out, bool captures_only)
 
     // En passant
     if (p.ep_sq >= 0) {
-        BB epbb = sq_bb(p.ep_sq);
         BB ep_attackers = pawns & PAWN_ATTACKS[Them][p.ep_sq];
         while (ep_attackers) {
             int from = pop_lsb(ep_attackers);
-            (void)epbb;
             add(out, from, p.ep_sq, MF_EP);
         }
     }
-    (void)RANK_PROMO;
+    (void)RANK_PROMO;  // template-параметр оставлен для будущих расширений
 }
 
 template<Color Us>

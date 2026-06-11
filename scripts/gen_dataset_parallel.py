@@ -11,11 +11,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE = ROOT / "engine_bin"
-OUT = ROOT / "dataset.epd"
+# Имя выходного файла можно задать 4-м аргументом; по умолчанию dataset.epd.
+# Формат строки: "FEN | outcome | score_cp"
+#   outcome   — 0.0 / 0.5 / 1.0 (с точки зрения white, как и раньше)
+#   score_cp  — оценка движка с точки зрения white (или 'NA' если info нет)
+# Старые датасеты со строкой "FEN | outcome" остаются совместимыми с тренером.
 
 N_GAMES = int(sys.argv[1]) if len(sys.argv) > 1 else 500
 MOVETIME = int(sys.argv[2]) if len(sys.argv) > 2 else 100
 N_WORKERS = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+OUT = Path(sys.argv[4]) if len(sys.argv) > 4 else ROOT / "dataset.epd"
 
 OPENINGS = [
     None,  # стартпоз
@@ -76,27 +81,38 @@ def worker(worker_id, n_games, movetime, out_path, visualize, progress_q):
                 if visualize:
                     state.start_game(i + 1, n_games, True, movetime, movetime, fen)
                 b = chess.Board(fen)
-                positions = []
+                positions = []  # (fen, quiet, score_cp_white_or_None)
                 while not b.is_game_over(claim_draw=True) and len(b.move_stack) < 250:
                     in_check = b.is_check()
                     after_capture = b.halfmove_clock == 0 and len(b.move_stack) > 0
                     quiet = (not in_check) and (not after_capture) and len(b.move_stack) >= 6
-                    positions.append((b.fen(), quiet))
                     eng = e1 if b.turn == chess.WHITE else e2
                     try:
-                        r = eng.play(b, chess.engine.Limit(time=movetime / 1000))
+                        r = eng.play(b, chess.engine.Limit(time=movetime / 1000),
+                                     info=chess.engine.INFO_SCORE)
                     except Exception:
                         break
                     if r.move is None: break
+                    # Извлекаем оценку из info ДО push — это оценка позиции,
+                    # которую мы сейчас сохраняем. score из r.info уже относится
+                    # к стороне на ходу; конвертируем в white-POV.
+                    score_cp = None
+                    score = r.info.get("score") if r.info else None
+                    if score is not None:
+                        sc_w = score.white()
+                        # mate-score: даём большую (но не бесконечную) величину
+                        score_cp = sc_w.score(mate_score=10000)
+                    positions.append((b.fen(), quiet, score_cp))
                     b.push(r.move)
                     if visualize:
                         state.push_move(b, r.move)
                 result = b.result(claim_draw=True)
                 outcome = 1.0 if result == "1-0" else (0.0 if result == "0-1" else 0.5)
                 kept = 0
-                for fen2, q in positions:
+                for fen2, q, sc in positions:
                     if q:
-                        out.write(f"{fen2} | {outcome}\n")
+                        sc_field = "NA" if sc is None else str(sc)
+                        out.write(f"{fen2} | {outcome} | {sc_field}\n")
                         kept += 1
                 out.flush()
                 if visualize:

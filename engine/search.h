@@ -51,6 +51,7 @@ private:
     int history_h[16][64];
     Move counter_moves[64][64];
     Move prev_move_stack[256];
+    int root_history_size = 0;  // size of position.history at start of search()
 
     bool time_up();
     int negamax(Position& p, int depth, int ply, int alpha, int beta, Move excluded = Move{});

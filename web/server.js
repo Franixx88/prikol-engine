@@ -7,7 +7,10 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const ROOT = __dirname;
-const ENGINE = path.join(ROOT, '..', 'engine_bin');
+// CHESS_ENGINE задаёт бинарь; по умолчанию engine_next_bin (NEXT 0.2, ~2800).
+const ENGINE = process.env.CHESS_ENGINE
+    ? path.resolve(process.env.CHESS_ENGINE)
+    : path.join(ROOT, '..', 'engine_next_bin');
 const PORT = process.env.PORT || 8080;
 
 const MIME = {
