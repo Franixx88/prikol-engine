@@ -71,8 +71,13 @@ clean:
 clean-next:
 	rm -f $(NEXT_OBJS) engine_next_bin
 
-.PHONY: clean clean-next tuner
+.PHONY: clean clean-next tuner openbench
 
 # Подхватываем .d-файлы с авто-генерированными зависимостями. `-` чтобы не
 # падать если их ещё нет.
 -include $(OBJS:.o=.d) $(NEXT_OBJS:.o=.d) $(HALFKP_OBJS:.o=.d) engine/tuner.d
+
+# OpenBench: `make openbench EXE=имя` собирает NNUE-сборку под заданным именем.
+EXE ?= prikolengine
+openbench: $(NEXT_OBJS)
+	$(CXX) $(CXXFLAGS) -o $(EXE) $(NEXT_OBJS)

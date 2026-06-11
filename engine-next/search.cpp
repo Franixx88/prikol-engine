@@ -11,11 +11,21 @@ namespace chess {
 constexpr int INF_SCORE = 30000;
 constexpr int MATE_SCORE = 29000;
 
-Searcher::Searcher() : tt(TT_SIZE) {
+Searcher::Searcher() : tt(TT_DEFAULT_ENTRIES) {
     for (int i = 0; i < 128; ++i) { killers[i][0] = killers[i][1] = Move{}; }
     std::memset(history_h, 0, sizeof(history_h));
     for (int i = 0; i < 64; ++i) for (int j = 0; j < 64; ++j) counter_moves[i][j] = Move{};
     for (int i = 0; i < 256; ++i) prev_move_stack[i] = Move{};
+}
+
+void Searcher::set_hash_mb(int mb) {
+    if (mb < 1) mb = 1;
+    size_t bytes = (size_t)mb * 1024 * 1024;
+    size_t entries = 1;
+    while (entries * 2 * sizeof(TTEntry) <= bytes) entries *= 2;
+    tt.assign(entries, TTEntry{});
+    tt_mask = entries - 1;
+    tt_age = 0;
 }
 
 bool Searcher::time_up() {
@@ -180,7 +190,7 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
 
     bool is_singular_search = !excluded.is_null();
 
-    uint64_t idx = p.key & (TT_SIZE - 1);
+    uint64_t idx = p.key & tt_mask;
     TTEntry& entry = tt[idx];
     Move tt_move;
     int16_t tt_eval = EVAL_NONE;
@@ -426,7 +436,7 @@ SearchResult Searcher::search(Position& p, const SearchLimits& lim) {
         result.score = score;
         result.depth = depth;
         result.nodes = nodes;
-        uint64_t idx = p.key & (TT_SIZE - 1);
+        uint64_t idx = p.key & tt_mask;
         if (tt[idx].key == p.key) result.best = tt[idx].best;
 
         if (result.best == prev_best) stable_iter++;

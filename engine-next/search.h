@@ -25,6 +25,9 @@ public:
     Searcher();
     SearchResult search(Position& p, const SearchLimits& lim);
     std::atomic<bool> stop_flag{false};
+    // UCI setoption Hash: пересоздаёт TT под заданный размер в МБ
+    // (число записей округляется вниз до степени двойки — нужна битовая маска).
+    void set_hash_mb(int mb);
 
 private:
     int64_t nodes = 0;
@@ -32,7 +35,8 @@ private:
     int64_t time_budget_ms = 0;
     bool stopped = false;
 
-    static constexpr int TT_SIZE = 1 << 21; // ~2M entries
+    static constexpr int TT_DEFAULT_ENTRIES = 1 << 21; // ~2M записей (~48МБ)
+    size_t tt_mask = TT_DEFAULT_ENTRIES - 1;
     static constexpr int16_t EVAL_NONE = -32000;
     enum TTFlag : uint8_t { TT_NONE = 0, TT_EXACT = 1, TT_LOWER = 2, TT_UPPER = 3 };
     struct TTEntry {
