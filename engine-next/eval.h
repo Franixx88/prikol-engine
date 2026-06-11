@@ -4,6 +4,7 @@
 namespace chess {
 
 int evaluate(const Position& p);
+int evaluate_hce_white(const Position& p);  // чистая HCE-компонента (white-POV), для UCI `eval`
 
 constexpr int PIECE_VALUE[7] = { 0, 100, 320, 330, 500, 900, 20000 };
 

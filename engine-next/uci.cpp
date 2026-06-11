@@ -2,6 +2,9 @@
 #include "movegen.h"
 #include "attacks.h"
 #include "search.h"
+#include "eval.h"
+#include "nnue.h"
+#include "nnue_halfkp.h"
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -123,6 +126,20 @@ int main(int argc, char** argv) {
             std::cout << "perft(" << d << ") = " << n << " in " << el << "ms" << std::endl;
         } else if (token == "d") {
             std::cout << pos.to_fen() << std::endl;
+        } else if (token == "eval") {
+            // Статическая оценка по компонентам (white-POV) — отладка/книга.
+            std::cout << "hce_white   = " << evaluate_hce_white(pos) << " cp" << std::endl;
+#ifdef USE_HALFKP
+            if (halfkp_available()) {
+                int s = halfkp_eval_from_acc(pos.halfkp_acc, pos.stm);
+                std::cout << "net_white   = " << ((pos.stm == WHITE) ? s : -s)
+                          << " cp (HalfKA)" << std::endl;
+            }
+#else
+            if (nnue_available())
+                std::cout << "net_white   = " << nnue_eval(pos) << " cp (NNUE)" << std::endl;
+#endif
+            std::cout << "final (stm) = " << evaluate(pos) << " cp" << std::endl;
         } else if (token == "quit") {
             break;
         }

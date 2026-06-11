@@ -204,7 +204,9 @@ struct PMInit {
     }
 } _pm_init;
 
-int evaluate(const Position& p) {
+// Чистая HCE-часть (white-POV), без NNUE-бленда. Вынесена отдельно для
+// UCI-команды `eval` (отладка/книга) и читаемости.
+int evaluate_hce_white(const Position& p) {
     int mg = 0, eg = 0, phase = 0;
 
     BB occ = p.occ_all;
@@ -440,9 +442,13 @@ int evaluate(const Position& p) {
     }
 
     if (phase > MAX_PHASE) phase = MAX_PHASE;
-    // hc_score уже с точки зрения white (mg/eg накапливаются с sign).
-    int hc_score_white = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
+    // tapered-интерполяция; результат с точки зрения white
+    // (mg/eg накапливаются с sign).
+    return (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
+}
 
+int evaluate(const Position& p) {
+    int hc_score_white = evaluate_hce_white(p);
     int final_white;
 #ifdef USE_HALFKP
     // HalfKP-сборка: 80% HalfKP + 20% HCE — тот же рецепт что в NEXT 0.2.
