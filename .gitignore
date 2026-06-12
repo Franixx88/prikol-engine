@@ -88,3 +88,10 @@ engine-next/nnue_weights_halfkp_*.h
 
 # логи бота
 lichess_bot_auto_logs/
+
+# Скорость-пак №2 и временные артефакты
+probe_int16
+engine-next/*.hkp.d
+engine_sc1_bin
+run_sc1_chain.sh
+sprt.pgn
