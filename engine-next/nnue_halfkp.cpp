@@ -22,19 +22,19 @@ bool halfkp_available() {
 
 void HalfKPAcc::add_idx(int feat_idx, bool perspective_white) {
 #if NNUE_HKP_HAS_WEIGHTS
-    int32_t* dst = perspective_white ? w : b;
+    int16_t* dst = perspective_white ? w : b;
     const int16_t* row = NNUE_HKP_L1_W[feat_idx];
   #if HKP_AVX2
-    static_assert(NNUE_HKP_HIDDEN % 8 == 0, "AVX2 requires HIDDEN % 8 == 0");
-    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
-        __m256i a   = _mm256_loadu_si256((const __m256i*)&dst[i]);
-        __m128i w16 = _mm_loadu_si128((const __m128i*)&row[i]);
-        a = _mm256_add_epi32(a, _mm256_cvtepi16_epi32(w16));
+    static_assert(NNUE_HKP_HIDDEN % 16 == 0, "AVX2 int16 requires HIDDEN % 16 == 0");
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 16) {     // 16 int16/регистр
+        __m256i a = _mm256_loadu_si256((const __m256i*)&dst[i]);
+        __m256i r = _mm256_loadu_si256((const __m256i*)&row[i]);
+        a = _mm256_add_epi16(a, r);
         _mm256_storeu_si256((__m256i*)&dst[i], a);
     }
   #else
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
-        dst[i] += (int32_t)row[i];
+        dst[i] = (int16_t)(dst[i] + row[i]);
   #endif
 #else
     (void)feat_idx; (void)perspective_white;
@@ -43,19 +43,19 @@ void HalfKPAcc::add_idx(int feat_idx, bool perspective_white) {
 
 void HalfKPAcc::sub_idx(int feat_idx, bool perspective_white) {
 #if NNUE_HKP_HAS_WEIGHTS
-    int32_t* dst = perspective_white ? w : b;
+    int16_t* dst = perspective_white ? w : b;
     const int16_t* row = NNUE_HKP_L1_W[feat_idx];
   #if HKP_AVX2
-    static_assert(NNUE_HKP_HIDDEN % 8 == 0, "AVX2 requires HIDDEN % 8 == 0");
-    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
-        __m256i a   = _mm256_loadu_si256((const __m256i*)&dst[i]);
-        __m128i w16 = _mm_loadu_si128((const __m128i*)&row[i]);
-        a = _mm256_sub_epi32(a, _mm256_cvtepi16_epi32(w16));
+    static_assert(NNUE_HKP_HIDDEN % 16 == 0, "AVX2 int16 requires HIDDEN % 16 == 0");
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 16) {
+        __m256i a = _mm256_loadu_si256((const __m256i*)&dst[i]);
+        __m256i r = _mm256_loadu_si256((const __m256i*)&row[i]);
+        a = _mm256_sub_epi16(a, r);
         _mm256_storeu_si256((__m256i*)&dst[i], a);
     }
   #else
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
-        dst[i] -= (int32_t)row[i];
+        dst[i] = (int16_t)(dst[i] - row[i]);
   #endif
 #else
     (void)feat_idx; (void)perspective_white;
@@ -115,8 +115,8 @@ void halfkp_refresh(const Position& pos, HalfKPAcc& acc) {
 #if NNUE_HKP_HAS_WEIGHTS
     // Инициализируем bias'ом
     for (int i = 0; i < NNUE_HKP_HIDDEN; ++i) {
-        acc.w[i] = (int32_t)NNUE_HKP_L1_B[i];
-        acc.b[i] = (int32_t)NNUE_HKP_L1_B[i];
+        acc.w[i] = (int16_t)NNUE_HKP_L1_B[i];
+        acc.b[i] = (int16_t)NNUE_HKP_L1_B[i];
     }
     int wf[32], bf[32];
     int nw = 0, nb = 0;
@@ -124,12 +124,12 @@ void halfkp_refresh(const Position& pos, HalfKPAcc& acc) {
     for (int k = 0; k < nw; ++k) {
         const int16_t* row = NNUE_HKP_L1_W[wf[k]];
         for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
-            acc.w[i] += (int32_t)row[i];
+            acc.w[i] = (int16_t)(acc.w[i] + row[i]);
     }
     for (int k = 0; k < nb; ++k) {
         const int16_t* row = NNUE_HKP_L1_W[bf[k]];
         for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
-            acc.b[i] += (int32_t)row[i];
+            acc.b[i] = (int16_t)(acc.b[i] + row[i]);
     }
 #else
     (void)pos;
@@ -141,28 +141,29 @@ int halfkp_eval_from_acc(const HalfKPAcc& acc, Color stm) {
 #if NNUE_HKP_HAS_WEIGHTS
     // ClippedReLU + dot product со специальным OUT_W: первые HIDDEN — для "наших",
     // следующие HIDDEN — для "чужих". Порядок our/their зависит от stm.
-    const int32_t* ours_acc   = (stm == WHITE) ? acc.w : acc.b;
-    const int32_t* theirs_acc = (stm == WHITE) ? acc.b : acc.w;
+    const int16_t* ours_acc   = (stm == WHITE) ? acc.w : acc.b;
+    const int16_t* theirs_acc = (stm == WHITE) ? acc.b : acc.w;
 
     int64_t sum = 0;
   #if HKP_AVX2
-    static_assert(NNUE_HKP_HIDDEN % 8 == 0, "AVX2 requires HIDDEN % 8 == 0");
+    static_assert(NNUE_HKP_HIDDEN % 16 == 0, "AVX2 int16 requires HIDDEN % 16 == 0");
     const __m256i lo = _mm256_setzero_si256();
-    const __m256i hi = _mm256_set1_epi32(NNUE_HKP_SCALE1);
-    __m256i acc_sum = _mm256_setzero_si256();
-    // ours: out_w[0..HIDDEN)
-    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
+    const __m256i hi = _mm256_set1_epi16((int16_t)NNUE_HKP_SCALE1);
+    __m256i acc_sum = _mm256_setzero_si256();   // 8×int32
+    // ours: out_w[0..HIDDEN). ClippedReLU [0,SCALE1] на int16, затем madd_epi16
+    // (a∈[0,64] × out_w∈int16 → int32 с попарным сложением — стандартный трюк).
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 16) {
         __m256i a = _mm256_loadu_si256((const __m256i*)&ours_acc[i]);
-        a = _mm256_min_epi32(_mm256_max_epi32(a, lo), hi);
-        __m128i w16 = _mm_loadu_si128((const __m128i*)&NNUE_HKP_OUT_W[i]);
-        acc_sum = _mm256_add_epi32(acc_sum, _mm256_mullo_epi32(a, _mm256_cvtepi16_epi32(w16)));
+        a = _mm256_min_epi16(_mm256_max_epi16(a, lo), hi);
+        __m256i wv = _mm256_loadu_si256((const __m256i*)&NNUE_HKP_OUT_W[i]);
+        acc_sum = _mm256_add_epi32(acc_sum, _mm256_madd_epi16(a, wv));
     }
     // theirs: out_w[HIDDEN..2*HIDDEN)
-    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 8) {
+    for (int i = 0; i < NNUE_HKP_HIDDEN; i += 16) {
         __m256i a = _mm256_loadu_si256((const __m256i*)&theirs_acc[i]);
-        a = _mm256_min_epi32(_mm256_max_epi32(a, lo), hi);
-        __m128i w16 = _mm_loadu_si128((const __m128i*)&NNUE_HKP_OUT_W[NNUE_HKP_HIDDEN + i]);
-        acc_sum = _mm256_add_epi32(acc_sum, _mm256_mullo_epi32(a, _mm256_cvtepi16_epi32(w16)));
+        a = _mm256_min_epi16(_mm256_max_epi16(a, lo), hi);
+        __m256i wv = _mm256_loadu_si256((const __m256i*)&NNUE_HKP_OUT_W[NNUE_HKP_HIDDEN + i]);
+        acc_sum = _mm256_add_epi32(acc_sum, _mm256_madd_epi16(a, wv));
     }
     alignas(32) int32_t tmp[8];
     _mm256_store_si256((__m256i*)tmp, acc_sum);

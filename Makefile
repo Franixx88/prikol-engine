@@ -56,8 +56,11 @@ engine_halfkp_bin: $(HALFKP_ENG_OBJS)
 	$(CXX) $(CXXFLAGS) -DUSE_HALFKP -o engine_halfkp_bin $(HALFKP_ENG_OBJS)
 
 clean-halfkp:
-	rm -f $(HALFKP_ENG_OBJS) engine_halfkp_bin halfkp_test halfkp_drift_test \
-	      engine-next/nnue_halfkp.o engine-next/halfkp_test.o engine-next/halfkp_drift_test.o
+	# ВАЖНО: сносим именно *.hkp.o (а не *.o). Раньше тут перечислялись .o, из-за
+	# чего halfkp_drift_test.hkp.o оставался стейлом и при смене layout HalfKPAcc
+	# линковался со свежими объектами → ODR-порча памяти. Чистим всё .hkp.*.
+	rm -f engine-next/*.hkp.o engine-next/*.hkp.d \
+	      engine_halfkp_bin halfkp_test halfkp_drift_test
 
 tuner: $(CORE_OBJ) engine/tuner.o
 	$(CXX) $(CXXFLAGS) -o tuner $(CORE_OBJ) engine/tuner.o
@@ -75,7 +78,11 @@ clean-next:
 
 # Подхватываем .d-файлы с авто-генерированными зависимостями. `-` чтобы не
 # падать если их ещё нет.
--include $(OBJS:.o=.d) $(NEXT_OBJS:.o=.d) $(HALFKP_OBJS:.o=.d) engine/tuner.d
+# wildcard по *.hkp.d подхватывает зависимости ВСЕХ halfkp-объектов (включая
+# halfkp_drift_test.hkp.o, которого не было в $(HALFKP_OBJS)) → смена заголовка
+# nnue_halfkp.h пересобирает их все, без стейлов.
+-include $(OBJS:.o=.d) $(NEXT_OBJS:.o=.d) $(HALFKP_OBJS:.o=.d) \
+        $(wildcard engine-next/*.hkp.d) engine/tuner.d
 
 # OpenBench: `make openbench EXE=имя` собирает NNUE-сборку под заданным именем.
 EXE ?= prikolengine

@@ -316,9 +316,9 @@ void Position::make_move(const Move& m) {
             // инкремент из буфера ниже.
             int wk = king_sq[WHITE], bk = king_sq[BLACK];
             int bk_mirror = bk ^ 56;
-            int32_t* dst = wk_moved ? halfkp_acc.w : halfkp_acc.b;
+            int16_t* dst = wk_moved ? halfkp_acc.w : halfkp_acc.b;
             for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
-                dst[i] = (int32_t)NNUE_HKP_L1_B[i];
+                dst[i] = (int16_t)NNUE_HKP_L1_B[i];
             // Сканируем доску и накапливаем активные фичи для обновляемой
             // перспективы.
             for (int sq = 0; sq < 64; ++sq) {
@@ -337,7 +337,7 @@ void Position::make_move(const Move& m) {
                 }
                 const int16_t* row = NNUE_HKP_L1_W[idx];
                 for (int i = 0; i < NNUE_HKP_HIDDEN; ++i)
-                    dst[i] += (int32_t)row[i];
+                    dst[i] = (int16_t)(dst[i] + row[i]);
             }
         }
     }
