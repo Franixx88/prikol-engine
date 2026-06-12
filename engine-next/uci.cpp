@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             std::cout << "id name PrikolEngine NEXT 0.2" << std::endl;
             std::cout << "id author franix" << std::endl;
             std::cout << "option name Hash type spin default 48 min 1 max 4096" << std::endl;
-            std::cout << "option name Threads type spin default 1 min 1 max 1" << std::endl;
+            std::cout << "option name Threads type spin default 1 min 1 max 64" << std::endl;
             std::cout << "uciok" << std::endl;
         } else if (token == "setoption") {
             // формат: setoption name <Имя> value <значение>
@@ -116,7 +116,8 @@ int main(int argc, char** argv) {
             is >> sub >> name >> vtok >> value;
             if (name == "Hash" && !value.empty())
                 searcher.set_hash_mb(std::stoi(value));
-            // Threads пока принимаем и игнорируем (однопоточный движок)
+            else if (name == "Threads" && !value.empty())
+                searcher.set_threads(std::stoi(value));
         } else if (token == "isready") {
             std::cout << "readyok" << std::endl;
         } else if (token == "ucinewgame") {

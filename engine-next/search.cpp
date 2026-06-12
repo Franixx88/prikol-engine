@@ -11,11 +11,15 @@ namespace chess {
 constexpr int INF_SCORE = 30000;
 constexpr int MATE_SCORE = 29000;
 
+static void td_init_tables(ThreadData& td) {
+    for (int i = 0; i < 128; ++i) { td.killers[i][0] = td.killers[i][1] = Move{}; }
+    std::memset(td.history_h, 0, sizeof(td.history_h));
+    for (int i = 0; i < 64; ++i) for (int j = 0; j < 64; ++j) td.counter_moves[i][j] = Move{};
+    for (int i = 0; i < 256; ++i) td.prev_move_stack[i] = Move{};
+}
+
 Searcher::Searcher() : tt(TT_DEFAULT_ENTRIES) {
-    for (int i = 0; i < 128; ++i) { killers[i][0] = killers[i][1] = Move{}; }
-    std::memset(history_h, 0, sizeof(history_h));
-    for (int i = 0; i < 64; ++i) for (int j = 0; j < 64; ++j) counter_moves[i][j] = Move{};
-    for (int i = 0; i < 256; ++i) prev_move_stack[i] = Move{};
+    td_init_tables(main_td);
 }
 
 void Searcher::set_hash_mb(int mb) {
@@ -28,10 +32,14 @@ void Searcher::set_hash_mb(int mb) {
     tt_age = 0;
 }
 
-bool Searcher::time_up() {
-    if (stop_flag.load()) return true;
+void Searcher::set_threads(int n) {
+    num_threads = (n < 1) ? 1 : n;
+}
+
+bool Searcher::time_up(ThreadData& td) {
+    if (stop_flag.load(std::memory_order_relaxed)) return true;
     if (time_budget_ms <= 0) return false;
-    if ((nodes & 2047) != 0) return false;
+    if ((td.nodes & 2047) != 0) return false;
     auto now = std::chrono::steady_clock::now();
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count();
     return elapsed >= time_budget_ms;
@@ -98,7 +106,8 @@ int Searcher::see(const Position& p, const Move& m) {
     return gain[0];
 }
 
-void Searcher::score_moves(Position& p, MoveList& moves, const Move& tt_move, int ply, const Move& counter) {
+void Searcher::score_moves(ThreadData& td, MoveList& moves, const Move& tt_move, int ply, const Move& counter) {
+    Position& p = td.pos;
     for (auto& m : moves) {
         if (m == tt_move) { m.score = 1000000; continue; }
         if (m.is_capture()) {
@@ -111,12 +120,12 @@ void Searcher::score_moves(Position& p, MoveList& moves, const Move& tt_move, in
             m.score = (see_v >= 0 ? 500000 : 100000) + mvv_lva;
         } else if (m.is_promo()) {
             m.score = 450000 + PIECE_VALUE[m.promo_type()];
-        } else if (killers[ply][0] == m) m.score = 400000;
-        else if (killers[ply][1] == m) m.score = 390000;
+        } else if (td.killers[ply][0] == m) m.score = 400000;
+        else if (td.killers[ply][1] == m) m.score = 390000;
         else if (!counter.is_null() && m == counter) m.score = 380000;
         else {
             Piece pc = p.board[m.from()];
-            m.score = std::min(370000, history_h[pc][m.to()]);
+            m.score = std::min(370000, td.history_h[pc][m.to()]);
         }
     }
 }
@@ -128,9 +137,10 @@ void Searcher::pick_move(MoveList& moves, int start) {
     if (best != start) std::swap(moves[start], moves[best]);
 }
 
-int Searcher::quiesce(Position& p, int alpha, int beta, int ply) {
-    nodes++;
-    if (time_up()) { stopped = true; return 0; }
+int Searcher::quiesce(ThreadData& td, int alpha, int beta, int ply) {
+    Position& p = td.pos;
+    td.nodes++;
+    if (time_up(td)) { td.stopped = true; return 0; }
 
     int stand = evaluate(p);
     if (stand >= beta) return beta;
@@ -141,7 +151,7 @@ int Searcher::quiesce(Position& p, int alpha, int beta, int ply) {
     moves.reserve(32);
     generate_pseudo(p, moves, true);
     Move dummy, no_counter;
-    score_moves(p, moves, dummy, ply, no_counter);
+    score_moves(td, moves, dummy, ply, no_counter);
 
     for (int i = 0; i < (int)moves.size(); ++i) {
         pick_move(moves, i);
@@ -153,18 +163,19 @@ int Searcher::quiesce(Position& p, int alpha, int beta, int ply) {
         }
         if (!is_legal(p, m)) continue;
         p.make_move(m);
-        int score = -quiesce(p, -beta, -alpha, ply + 1);
+        int score = -quiesce(td, -beta, -alpha, ply + 1);
         p.unmake_move();
-        if (stopped) return 0;
+        if (td.stopped) return 0;
         if (score >= beta) return beta;
         if (score > alpha) alpha = score;
     }
     return alpha;
 }
 
-int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move excluded) {
-    nodes++;
-    if (time_up()) { stopped = true; return 0; }
+int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, Move excluded) {
+    Position& p = td.pos;
+    td.nodes++;
+    if (time_up(td)) { td.stopped = true; return 0; }
 
     if (ply > 0) {
         if (p.halfmove >= 100) return 0;
@@ -180,13 +191,13 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
         for (int i = hist_size - 2; i >= min_i; i -= 2) {
             if (p.history[i].key == p.key) {
                 reps++;
-                if (i >= root_history_size) return 0;  // повтор внутри поиска
-                if (reps >= 2) return 0;               // строгая 3-fold из game history
+                if (i >= td.root_history_size) return 0;  // повтор внутри поиска
+                if (reps >= 2) return 0;                   // строгая 3-fold из game history
             }
         }
     }
 
-    if (depth <= 0) return quiesce(p, alpha, beta, ply);
+    if (depth <= 0) return quiesce(td, alpha, beta, ply);
 
     bool is_singular_search = !excluded.is_null();
 
@@ -234,10 +245,10 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
         && p.has_non_pawn_material(p.stm) && static_eval >= beta) {
         int R = 3 + depth / 3 + std::min((static_eval - beta) / 200, 3);
         p.make_null_move();
-        prev_move_stack[ply] = Move{};
-        int null_score = -negamax(p, depth - 1 - R, ply + 1, -beta, -beta + 1);
+        td.prev_move_stack[ply] = Move{};
+        int null_score = -negamax(td, depth - 1 - R, ply + 1, -beta, -beta + 1);
         p.unmake_null_move();
-        if (stopped) return 0;
+        if (td.stopped) return 0;
         if (null_score >= beta) {
             if (null_score >= MATE_SCORE - 100) null_score = beta;
             return null_score;
@@ -246,21 +257,21 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
 
     // IID: на PV-узле глубины ≥6 без TT-хода делаем mini-поиск чтобы заполнить TT.
     if (pv_node && tt_move.is_null() && depth >= 6) {
-        negamax(p, depth - 2, ply, alpha, beta);
-        if (stopped) return 0;
+        negamax(td, depth - 2, ply, alpha, beta);
+        if (td.stopped) return 0;
         if (entry.key == p.key) tt_move = entry.best;
     }
 
     Move counter;
     if (ply > 0) {
-        const Move& prev = prev_move_stack[ply - 1];
-        if (!prev.is_null()) counter = counter_moves[prev.from()][prev.to()];
+        const Move& prev = td.prev_move_stack[ply - 1];
+        if (!prev.is_null()) counter = td.counter_moves[prev.from()][prev.to()];
     }
 
     MoveList moves;
     moves.reserve(64);
     generate_pseudo(p, moves, false);
-    score_moves(p, moves, tt_move, ply, counter);
+    score_moves(td, moves, tt_move, ply, counter);
 
     int orig_alpha = alpha;
     int best_score = -INF_SCORE;
@@ -285,8 +296,8 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
             && std::abs(tt_score) < MATE_SCORE - 100) {
             int sBeta = tt_score - 2 * depth;
             int sDepth = (depth - 1) / 2;
-            int sScore = negamax(p, sDepth, ply, sBeta - 1, sBeta, m);
-            if (stopped) return 0;
+            int sScore = negamax(td, sDepth, ply, sBeta - 1, sBeta, m);
+            if (td.stopped) return 0;
             if (sScore < sBeta) extension = 1;
         }
 
@@ -308,7 +319,7 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
             if (tried_quiet_n < 64) tried_quiets[tried_quiet_n++] = m;
         }
 
-        prev_move_stack[ply] = m;
+        td.prev_move_stack[ply] = m;
         p.make_move(m);
         int score;
         bool gives_check = p.in_check();
@@ -321,18 +332,18 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
                       + (legal >= 12 ? 1 : 0)
                       + (depth >= 7 ? 1 : 0);
             if (R >= new_depth) R = new_depth - 1;
-            score = -negamax(p, new_depth - R, ply + 1, -alpha - 1, -alpha);
+            score = -negamax(td, new_depth - R, ply + 1, -alpha - 1, -alpha);
             if (score > alpha)
-                score = -negamax(p, new_depth, ply + 1, -beta, -alpha);
+                score = -negamax(td, new_depth, ply + 1, -beta, -alpha);
         } else if (legal == 1) {
-            score = -negamax(p, new_depth, ply + 1, -beta, -alpha);
+            score = -negamax(td, new_depth, ply + 1, -beta, -alpha);
         } else {
-            score = -negamax(p, new_depth, ply + 1, -alpha - 1, -alpha);
+            score = -negamax(td, new_depth, ply + 1, -alpha - 1, -alpha);
             if (score > alpha && score < beta)
-                score = -negamax(p, new_depth, ply + 1, -beta, -alpha);
+                score = -negamax(td, new_depth, ply + 1, -beta, -alpha);
         }
         p.unmake_move();
-        if (stopped) return 0;
+        if (td.stopped) return 0;
 
         if (score > best_score) {
             best_score = score;
@@ -341,27 +352,27 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
                 alpha = score;
                 if (alpha >= beta) {
                     if (is_quiet) {
-                        if (!(killers[ply][0] == m)) {
-                            killers[ply][1] = killers[ply][0];
-                            killers[ply][0] = m;
+                        if (!(td.killers[ply][0] == m)) {
+                            td.killers[ply][1] = td.killers[ply][0];
+                            td.killers[ply][0] = m;
                         }
                         // Bonus главному ходу.
                         const int HIST_MAX = 16000;
                         int bonus = depth * depth;
                         Piece pc = p.board[m.from()];
-                        int& h = history_h[pc][m.to()];
+                        int& h = td.history_h[pc][m.to()];
                         h += bonus - h * std::abs(bonus) / HIST_MAX;
                         // Malus тем тихим ходам, которые мы пробовали, но не дали отсечения.
                         for (int j = 0; j < tried_quiet_n - 1; ++j) {
                             const Move& qm = tried_quiets[j];
                             Piece qp = p.board[qm.from()];
-                            int& qh = history_h[qp][qm.to()];
+                            int& qh = td.history_h[qp][qm.to()];
                             qh += -bonus - qh * std::abs(bonus) / HIST_MAX;
                         }
                         if (ply > 0) {
-                            const Move& prev = prev_move_stack[ply - 1];
+                            const Move& prev = td.prev_move_stack[ply - 1];
                             if (!prev.is_null())
-                                counter_moves[prev.from()][prev.to()] = m;
+                                td.counter_moves[prev.from()][prev.to()] = m;
                         }
                     }
                     break;
@@ -389,37 +400,25 @@ int Searcher::negamax(Position& p, int depth, int ply, int alpha, int beta, Move
     return best_score;
 }
 
-SearchResult Searcher::search(Position& p, const SearchLimits& lim) {
-    nodes = 0; stopped = false; stop_flag = false;
-    start_time = std::chrono::steady_clock::now();
-    time_budget_ms = lim.infinite ? 0 : lim.max_time_ms;
-    root_history_size = (int)p.history.size();
-    for (int i = 0; i < 128; ++i) killers[i][0] = killers[i][1] = Move{};
-    for (int i = 0; i < 256; ++i) prev_move_stack[i] = Move{};
-    for (int pc = 0; pc < 16; ++pc) for (int s = 0; s < 64; ++s) history_h[pc][s] /= 2;
-    tt_age++;
-
-    SearchResult result;
-    MoveList root;
-    generate_legal(p, root);
-    if (root.empty()) return result;
-    result.best = root[0];
-
+// Итеративное углубление одного потока. is_main управляет временем и печатает
+// info; хелперы молча углубляются (делят TT) пока главный не выставит stop_flag.
+void Searcher::iterative_deepening(ThreadData& td, bool is_main) {
     int prev_score = 0;
     Move prev_best;
     int stable_iter = 0;
-    for (int depth = 1; depth <= lim.max_depth; ++depth) {
+
+    for (int depth = 1; depth <= limits.max_depth; ++depth) {
         int alpha, beta, score;
         if (depth < 5) {
             alpha = -INF_SCORE; beta = INF_SCORE;
-            score = negamax(p, depth, 0, alpha, beta);
+            score = negamax(td, depth, 0, alpha, beta);
         } else {
             int delta = 25;
             alpha = prev_score - delta;
             beta = prev_score + delta;
             while (true) {
-                score = negamax(p, depth, 0, alpha, beta);
-                if (stopped) break;
+                score = negamax(td, depth, 0, alpha, beta);
+                if (td.stopped) break;
                 if (score <= alpha) {
                     delta += delta / 2 + 10;
                     alpha = score - delta;
@@ -431,34 +430,100 @@ SearchResult Searcher::search(Position& p, const SearchLimits& lim) {
                 } else break;
             }
         }
-        if (stopped) break;
+        if (td.stopped) break;
         prev_score = score;
-        result.score = score;
-        result.depth = depth;
-        result.nodes = nodes;
-        uint64_t idx = p.key & tt_mask;
-        if (tt[idx].key == p.key) result.best = tt[idx].best;
+        td.best_score = score;
+        td.completed_depth = depth;
+        uint64_t idx = td.pos.key & tt_mask;
+        if (tt[idx].key == td.pos.key) td.best_move = tt[idx].best;
 
-        if (result.best == prev_best) stable_iter++;
-        else { stable_iter = 0; prev_best = result.best; }
+        if (td.best_move == prev_best) stable_iter++;
+        else { stable_iter = 0; prev_best = td.best_move; }
 
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start_time).count();
+        if (is_main) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start_time).count();
+            // Агрегатные узлы по всем потокам (гоночное чтение — только для вывода).
+            int64_t agg = td.nodes;
+            if (helpers_ptr) for (auto& h : *helpers_ptr) agg += h.nodes;
+            std::cout << "info depth " << depth
+                      << " score cp " << score
+                      << " nodes " << agg
+                      << " time " << elapsed;
+            if (elapsed > 0)
+                std::cout << " nps " << (agg * 1000 / elapsed);
+            std::cout << " pv " << move_to_uci(td.best_move) << std::endl;
 
-        std::cout << "info depth " << depth
-                  << " score cp " << score
-                  << " nodes " << nodes
-                  << " time " << elapsed;
-        if (elapsed > 0)
-            std::cout << " nps " << (nodes * 1000 / elapsed);
-        std::cout << " pv " << move_to_uci(result.best) << std::endl;
-
-        if (score > MATE_SCORE - 100 || score < -MATE_SCORE + 100) break;
-        if (!lim.infinite && time_budget_ms > 0) {
-            int factor = stable_iter >= 3 ? 1 : 2;
-            if (elapsed * factor > time_budget_ms) break;
+            if (score > MATE_SCORE - 100 || score < -MATE_SCORE + 100) break;
+            if (!limits.infinite && time_budget_ms > 0) {
+                int factor = stable_iter >= 3 ? 1 : 2;
+                if (elapsed * factor > time_budget_ms) break;
+            }
+        } else {
+            if (score > MATE_SCORE - 100 || score < -MATE_SCORE + 100) break;
         }
     }
+}
+
+SearchResult Searcher::search(Position& p, const SearchLimits& lim) {
+    stop_flag = false;
+    start_time = std::chrono::steady_clock::now();
+    time_budget_ms = lim.infinite ? 0 : lim.max_time_ms;
+    limits = lim;
+    tt_age++;
+
+    SearchResult result;
+    MoveList root;
+    generate_legal(p, root);
+    if (root.empty()) return result;
+    result.best = root[0];
+
+    // Главный поток: та же преамбула, что у старого одно-поточного Searcher —
+    // killers/prev чистим, history делим на 2 (старение), counter_moves несём
+    // дальше. Это сохраняет детерминизм bench при num_threads==1.
+    main_td.nodes = 0;
+    main_td.stopped = false;
+    main_td.id = 0;
+    main_td.pos = p;
+    main_td.root_history_size = (int)p.history.size();
+    main_td.best_move = root[0];
+    main_td.best_score = 0;
+    main_td.completed_depth = 0;
+    for (int i = 0; i < 128; ++i) main_td.killers[i][0] = main_td.killers[i][1] = Move{};
+    for (int i = 0; i < 256; ++i) main_td.prev_move_stack[i] = Move{};
+    for (int pc = 0; pc < 16; ++pc) for (int s = 0; s < 64; ++s) main_td.history_h[pc][s] /= 2;
+
+    int N = (num_threads < 1) ? 1 : num_threads;
+
+    // Хелперы — копии главного (та же позиция/history/counter на старте), но со
+    // своим id и своим счётчиком узлов. Их изменения в обратку не пишутся.
+    std::vector<ThreadData> helpers;
+    helpers.reserve(N - 1);
+    for (int i = 1; i < N; ++i) {
+        helpers.push_back(main_td);
+        helpers.back().id = i;
+        helpers.back().nodes = 0;
+    }
+
+    helpers_ptr = &helpers;               // для агрегатного счётчика узлов
+
+    std::vector<std::thread> pool;
+    pool.reserve(N - 1);
+    for (int i = 0; i < N - 1; ++i)
+        pool.emplace_back([this, &helpers, i]{ iterative_deepening(helpers[i], false); });
+
+    iterative_deepening(main_td, true);   // главный: время + печать
+    stop_flag = true;                     // сигнал хелперам завершиться
+    for (auto& t : pool) t.join();
+    helpers_ptr = nullptr;
+
+    int64_t total = main_td.nodes;
+    for (auto& h : helpers) total += h.nodes;
+
+    result.best = main_td.best_move;
+    result.score = main_td.best_score;
+    result.depth = main_td.completed_depth;
+    result.nodes = total;
     return result;
 }
 
