@@ -2,229 +2,343 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PrikolEngine — live match</title>
 <style>
-    :root { color-scheme: dark; }
+    :root {
+        color-scheme: dark;
+        --bg: #0e1014;
+        --bg2: #161922;
+        --card: #1b1f2a;
+        --card2: #20253225;
+        --line: #2a3140;
+        --txt: #e7ebf3;
+        --dim: #8a93a6;
+        --gold: #f4c75e;
+        --us: #4ade80;
+        --opp: #c084fc;
+        --win: #3ecf7e;
+        --draw: #6b7689;
+        --loss: #f06363;
+        --shadow: 0 8px 30px rgba(0,0,0,.45);
+    }
+    * { box-sizing: border-box; }
     body {
-        background: #1c1d22; color: #ddd;
-        font-family: -apple-system, system-ui, sans-serif;
-        margin: 0; padding: 24px;
-        display: flex; gap: 32px; flex-wrap: wrap; justify-content: center;
+        background: radial-gradient(1200px 600px at 50% -10%, #1a2030 0%, var(--bg) 55%);
+        color: var(--txt);
+        font-family: "Inter", -apple-system, system-ui, sans-serif;
+        margin: 0; padding: 28px 20px 40px; min-height: 100vh;
     }
-    h1 { margin: 0 0 10px; font-weight: 500; }
-    .board-wrap { display: flex; flex-direction: column; gap: 10px; }
-    #board { width: 520px; height: 520px; user-select: none; }
-    .light { fill: #ead7b6; }
-    .dark { fill: #a67b52; }
-    .last-from { fill: #fff59d !important; }
-    .last-to { fill: #ffd54f !important; }
-    .piece { pointer-events: none; }
-    .meta { font-size: 14px; color: #bbb; line-height: 1.5; }
-    .meta strong { color: #fff; }
-    .panel {
-        width: 340px; max-height: 520px;
-        background: #25272e; border-radius: 8px;
-        padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    .wrap { max-width: 1080px; margin: 0 auto; }
+
+    /* --- VS header --- */
+    .versus {
+        display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+        gap: 18px; margin-bottom: 22px;
     }
-    .score {
-        background: #15171c; padding: 10px; border-radius: 6px;
-        font-size: 16px; line-height: 1.7;
+    .player { display: flex; align-items: center; gap: 12px; }
+    .player.right { flex-direction: row-reverse; text-align: right; }
+    .avatar {
+        width: 54px; height: 54px; border-radius: 14px; flex: none;
+        display: grid; place-items: center; font-size: 26px; font-weight: 700;
+        box-shadow: var(--shadow);
     }
-    .score .nums { font-size: 28px; font-weight: 600; color: #fff; }
-    .progress {
-        width: 100%; height: 14px; background: #15171c; border-radius: 7px;
-        overflow: hidden; display: flex;
+    .avatar.us  { background: linear-gradient(135deg,#1f7a46,#4ade80); color: #06210f; }
+    .avatar.opp { background: linear-gradient(135deg,#6d28d9,#c084fc); color: #1a0631; }
+    .pname { font-size: 20px; font-weight: 650; line-height: 1.1; }
+    .psub  { font-size: 12px; color: var(--dim); margin-top: 3px; }
+    .vs-mid { text-align: center; }
+    .vs-score { font-size: 40px; font-weight: 800; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+    .vs-score .d { color: var(--draw); font-size: 26px; vertical-align: middle; }
+    .vs-tag { font-size: 11px; color: var(--gold); letter-spacing: 2px; text-transform: uppercase; }
+
+    /* --- layout --- */
+    .grid { display: flex; gap: 26px; flex-wrap: wrap; justify-content: center; align-items: flex-start; }
+    .board-col { display: flex; flex-direction: column; gap: 12px; }
+
+    .board-frame {
+        position: relative; padding: 22px; border-radius: 16px;
+        background: linear-gradient(160deg,#222838,#161a24);
+        box-shadow: var(--shadow);
     }
-    .bar-w { background: #4caf50; }
-    .bar-d { background: #999; }
-    .bar-l { background: #f44336; }
-    .elo { font-size: 18px; color: #f6e58d; }
-    .log {
-        flex: 1; overflow-y: auto;
-        background: #15171c; padding: 8px;
-        border-radius: 4px;
-        font-family: ui-monospace, monospace; font-size: 12px;
-        line-height: 1.5; color: #aaa;
+    #board { width: 504px; height: 504px; display: block; border-radius: 6px; overflow: hidden; }
+    .light { fill: #ebd9bb; } .dark { fill: #9c7250; }
+    .last-from { fill: #f4e08a !important; } .last-to { fill: #f3c64a !important; }
+    .piece {
+        pointer-events: none; paint-order: stroke;
+        filter: drop-shadow(0 .025px .02px rgba(0,0,0,.55));
     }
-    .log .win { color: #6cf080; }
-    .log .loss { color: #f06060; }
-    .log .draw { color: #c0c0c0; }
-    .badge {
-        display: inline-block; padding: 2px 6px; border-radius: 3px;
-        background: #444; color: #fff; font-size: 11px; margin-right: 4px;
+    .piece.w { fill: #f7f4ee; stroke: #20242c; stroke-width: .028; }
+    .piece.b { fill: #20242c; stroke: #c9d0dc; stroke-width: .028; }
+    /* слайд последнего хода: одноразовый, короткий (<интервал ходов) — не копится */
+    @keyframes slidein { from { transform: translate(var(--dx,0px), var(--dy,0px)); } to { transform: translate(0,0); } }
+    .piece.slide { animation: slidein .13s cubic-bezier(.3,.7,.25,1); }
+    .last-to.flash { animation: flashsq .35s ease-out; }
+    @keyframes flashsq { 0% { fill:#fff2b0 !important; } 100% { fill:#f3c64a !important; } }
+    .coord { fill: #ffffff55; font-size: .16px; font-family: ui-monospace, monospace; pointer-events:none; }
+
+    .matbar {
+        display: flex; align-items: center; gap: 10px; font-size: 20px;
+        padding: 8px 14px; background: var(--card); border-radius: 10px; min-height: 42px;
     }
-    .badge.us { background: #2e7d32; }
-    .badge.opp { background: #6a1b9a; }
-    #status { font-size: 13px; color: #888; }
+    .matbar .adv { margin-left: auto; font: 600 14px ui-monospace, monospace; color: var(--gold); }
+    .captured { letter-spacing: -2px; }
+
+    /* --- panel --- */
+    .panel { width: 360px; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); }
+    .card h3 { margin: 0 0 12px; font-size: 12px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); font-weight: 600; }
+
+    .elo-big { font-size: 34px; font-weight: 800; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+    .elo-big.pos { color: var(--us); } .elo-big.neg { color: var(--loss); }
+    .elo-ci { font-size: 13px; color: var(--dim); margin-top: 2px; }
+    .stat-row { display: flex; justify-content: space-between; margin-top: 12px; font-size: 13px; }
+    .stat-row .k { color: var(--dim); } .stat-row .v { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+    .wdlbar { height: 16px; border-radius: 8px; overflow: hidden; display: flex; margin-top: 14px; background:#0c0e13; }
+    .wdlbar > div { transition: width .5s cubic-bezier(.4,0,.2,1); }
+    .bw { background: linear-gradient(90deg,#2fae63,#3ecf7e); }
+    .bd { background: #56607a; } .bl { background: linear-gradient(90deg,#d24a4a,#f06363); }
+    .wdl-legend { display:flex; justify-content:space-between; font-size:11px; color:var(--dim); margin-top:6px; }
+
+    /* crosstable grid */
+    .cross { display: grid; grid-template-columns: repeat(auto-fill, 18px); gap: 4px; }
+    .cell {
+        width: 18px; height: 18px; border-radius: 4px; position: relative; cursor: default;
+        transition: transform .12s; animation: pop .25s backwards;
+    }
+    .cell:hover { transform: scale(1.35); z-index: 2; }
+    .cell.w { background: var(--win); } .cell.d { background: var(--draw); } .cell.l { background: var(--loss); }
+    .cell .tip {
+        position: absolute; bottom: 130%; left: 50%; transform: translateX(-50%);
+        background: #000d; color: #fff; font-size: 11px; padding: 3px 7px; border-radius: 5px;
+        white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s;
+    }
+    .cell:hover .tip { opacity: 1; }
+    @keyframes pop { from { transform: scale(0); } to { transform: scale(1); } }
+
+    .moves { max-height: 168px; overflow-y: auto; font: 12px/1.7 ui-monospace, monospace; color: #b9c2d4; }
+    .moves .mv { display: inline-block; min-width: 64px; }
+    .moves .num { color: var(--dim); }
+
+    .statusbar { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--draw); flex: none; }
+    .dot.live { background: var(--us); box-shadow: 0 0 0 0 #4ade8088; animation: pulse 1.6s infinite; }
+    .dot.done { background: var(--gold); }
+    @keyframes pulse { 0%{box-shadow:0 0 0 0 #4ade8077;} 70%{box-shadow:0 0 0 7px #4ade8000;} 100%{box-shadow:0 0 0 0 #4ade8000;} }
+    .scrollbars::-webkit-scrollbar { width: 7px; } .scrollbars::-webkit-scrollbar-thumb { background:#39414f; border-radius: 4px; }
+    @media (max-width: 880px) { #board { width: 88vw; height: 88vw; } .panel { width: 88vw; } }
 </style>
 </head>
 <body>
+<div class="wrap">
 
-<div class="board-wrap">
-    <h1 id="title">🤖 live match</h1>
-    <svg id="board" viewBox="0 0 8 8"></svg>
-    <div class="meta">
-        <div><span class="badge" id="white-badge">·</span><strong id="white-name">—</strong> (белые)</div>
-        <div><span class="badge" id="black-badge">·</span><strong id="black-name">—</strong> (чёрные)</div>
-        <div>Игра <strong id="game-idx">0</strong> из <strong id="games-total">0</strong>,
-             <strong id="movetime">—</strong></div>
+    <div class="versus">
+        <div class="player">
+            <div class="avatar us" id="lav">P</div>
+            <div><div class="pname" id="lname">—</div><div class="psub" id="lsub">наш движок</div></div>
+        </div>
+        <div class="vs-mid">
+            <div class="vs-tag">live match</div>
+            <div class="vs-score"><span id="sc-us">0</span><span class="d"> ½<span id="sc-d">0</span> </span><span id="sc-opp">0</span></div>
+            <div class="vs-tag" id="round">— / —</div>
+        </div>
+        <div class="player right">
+            <div class="avatar opp" id="rav">S</div>
+            <div><div class="pname" id="rname">—</div><div class="psub" id="rsub">соперник</div></div>
+        </div>
     </div>
-</div>
 
-<div class="panel">
-    <div class="score">
-        <span id="us-label-1">Us</span>: <span class="nums" id="us-score">0 — 0 — 0</span><br>
-        <span class="elo" id="elo-est">Δ = ? Эло</span>
+    <div class="grid">
+        <div class="board-col">
+            <div class="board-frame"><svg id="board" viewBox="0 0 8 8"></svg></div>
+            <div class="matbar">
+                <span class="captured" id="mat-top">·</span>
+                <span class="captured" id="mat-bot">·</span>
+                <span class="adv" id="mat-adv"></span>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="card">
+                <h3>Оценка силы</h3>
+                <div class="elo-big" id="elo">— Эло</div>
+                <div class="elo-ci" id="elo-ci">ждём партии…</div>
+                <div class="wdlbar">
+                    <div class="bw" id="bw" style="width:0"></div>
+                    <div class="bd" id="bd" style="width:0"></div>
+                    <div class="bl" id="bl" style="width:0"></div>
+                </div>
+                <div class="wdl-legend"><span id="lg-w">W 0</span><span id="lg-d">D 0</span><span id="lg-l">L 0</span></div>
+                <div class="stat-row"><span class="k">Счёт</span><span class="v" id="st-score">—</span></div>
+                <div class="stat-row"><span class="k">LOS (вероятность что мы сильнее)</span><span class="v" id="st-los">—</span></div>
+                <div class="stat-row"><span class="k">Контроль</span><span class="v" id="st-tc">—</span></div>
+            </div>
+
+            <div class="card">
+                <h3>Партии</h3>
+                <div class="cross scrollbars" id="cross"></div>
+            </div>
+
+            <div class="card">
+                <h3>Ходы текущей партии</h3>
+                <div class="moves scrollbars" id="moves"></div>
+            </div>
+
+            <div class="statusbar"><span class="dot" id="dot"></span><span id="status">подключение…</span></div>
+        </div>
     </div>
-    <div class="progress">
-        <div class="bar-w" id="bar-w" style="width:33%"></div>
-        <div class="bar-d" id="bar-d" style="width:33%"></div>
-        <div class="bar-l" id="bar-l" style="width:34%"></div>
-    </div>
-    <div id="status">подключение…</div>
-    <div class="log" id="log"></div>
 </div>
 
 <script>
-const PIECE_GLYPHS = {
-    K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
-    k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟',
-};
+// Сплошные глифы для ОБОИХ цветов; цвет задаётся заливкой/обводкой (класс w/b) —
+// так фигуры чёткие и одинаковой "толщины", в отличие от тонких контурных ♔.
+const SOLID = { k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟' };
+const VAL = { p:1,n:3,b:3,r:5,q:9,k:0 };
+const $ = id => document.getElementById(id);
+const dispOf = (idx, flip) => { const rr=idx>>3, rf=idx&7; return flip ? {f:7-rf,r:rr} : {f:rf,r:7-rr}; };
 
-const board = document.getElementById('board');
-const logEl = document.getElementById('log');
-const statusEl = document.getElementById('status');
-
-function parseFen(fen) {
+function parseFen(fen){
     const sq = Array(64).fill(null);
     const rows = fen.split(' ')[0].split('/');
-    for (let r = 0; r < 8; r++) {
-        let f = 0;
-        for (const c of rows[r]) {
-            if (/\d/.test(c)) f += parseInt(c, 10);
-            else { sq[(7 - r) * 8 + f] = c; f++; }
-        }
-    }
+    for (let r=0;r<8;r++){ let f=0; for(const c of rows[r]){ if(/\d/.test(c)) f+=+c; else { sq[(7-r)*8+f]=c; f++; } } }
     return sq;
 }
+function erf(x){
+    const t=1/(1+0.3275911*Math.abs(x));
+    const y=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-0.284496736)*t+0.254829592)*t*Math.exp(-x*x);
+    return x>=0?y:-y;
+}
+const eloOf = s => { const x=Math.max(.001,Math.min(.999,s)); return -400*Math.log10(1/x-1); };
 
-function render(state) {
+let lastHist = -1, boardFlip = false, prevLM = null;
+
+function renderBoard(state, animate){
     const sq = parseFen(state.fen);
-    let from = -1, to = -1;
-    if (state.last_move && state.last_move.length >= 4) {
-        from = (state.last_move.charCodeAt(0) - 97) + (parseInt(state.last_move[1]) - 1) * 8;
-        to   = (state.last_move.charCodeAt(2) - 97) + (parseInt(state.last_move[3]) - 1) * 8;
+    let from=-1, to=-1;
+    const lm = state.last_move;
+    if (lm && lm.length>=4){
+        from=(lm.charCodeAt(0)-97)+(+lm[1]-1)*8;
+        to  =(lm.charCodeAt(2)-97)+(+lm[3]-1)*8;
     }
-    board.innerHTML = '';
-    for (let r = 0; r < 8; r++) {
-        for (let f = 0; f < 8; f++) {
-            const dispR = 7 - r;
-            const idx = dispR * 8 + f;
-            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            rect.setAttribute('x', f); rect.setAttribute('y', r);
-            rect.setAttribute('width', 1); rect.setAttribute('height', 1);
-            let cls = ((f + r) % 2 ? 'dark' : 'light');
-            if (idx === from) cls += ' last-from';
-            else if (idx === to) cls += ' last-to';
-            rect.setAttribute('class', cls);
-            board.appendChild(rect);
-            if (sq[idx]) {
-                const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-                t.setAttribute('x', f + 0.5); t.setAttribute('y', r + 0.5);
-                t.setAttribute('text-anchor', 'middle');
-                t.setAttribute('dominant-baseline', 'central');
-                t.setAttribute('class', 'piece');
-                t.setAttribute('font-size', '0.75');
-                t.textContent = PIECE_GLYPHS[sq[idx]] || '?';
-                board.appendChild(t);
+    const b = $('board'); b.innerHTML='';
+    const NS='http://www.w3.org/2000/svg';
+    for (let r=0;r<8;r++) for (let f=0;f<8;f++){
+        // boardFlip: наша сторона снизу
+        const realR = boardFlip ? r : 7-r;
+        const realF = boardFlip ? 7-f : f;
+        const idx = realR*8+realF;
+        const rect=document.createElementNS(NS,'rect');
+        rect.setAttribute('x',f); rect.setAttribute('y',r);
+        rect.setAttribute('width',1); rect.setAttribute('height',1);
+        let cls=((realF+realR)%2?'light':'dark');
+        if(idx===from) cls+=' last-from'; else if(idx===to){ cls+=' last-to'; if(animate) cls+=' flash'; }
+        rect.setAttribute('class',cls); b.appendChild(rect);
+        if(sq[idx]){
+            const t=document.createElementNS(NS,'text');
+            t.setAttribute('x',f+0.5); t.setAttribute('y',r+0.57);
+            t.setAttribute('text-anchor','middle'); t.setAttribute('dominant-baseline','central');
+            let pcls='piece '+(sq[idx]===sq[idx].toUpperCase()?'w':'b');
+            // слайд только для съезжающей фигуры на dest и только при новом ходе
+            if(animate && idx===to && from>=0){
+                const df=dispOf(from,boardFlip);
+                t.style.setProperty('--dx',(df.f-f)+'px');
+                t.style.setProperty('--dy',(df.r-r)+'px');
+                pcls+=' slide';
             }
+            t.setAttribute('class',pcls); t.setAttribute('font-size','0.72');
+            t.textContent=SOLID[sq[idx].toLowerCase()]||'?'; b.appendChild(t);
         }
+        // координаты по краю
+        if(f===0){ const c=document.createElementNS(NS,'text'); c.setAttribute('x',0.06); c.setAttribute('y',r+0.22); c.setAttribute('class','coord'); c.textContent=realR+1; b.appendChild(c); }
+        if(r===7){ const c=document.createElementNS(NS,'text'); c.setAttribute('x',f+0.78); c.setAttribute('y',7.92); c.setAttribute('class','coord'); c.textContent='abcdefgh'[realF]; b.appendChild(c); }
+    }
+    // материальный баланс
+    let wv=0,bv=0; const capW=[],capB=[];
+    for(const p of sq){ if(!p) continue; const low=p.toLowerCase(); if(p===low) bv+=VAL[low]; else wv+=VAL[low]; }
+    const diff=wv-bv;
+    $('mat-adv').textContent = diff>0?`белые +${diff}`:diff<0?`чёрные +${-diff}`:'равно';
+}
+
+function renderCross(history, usShort){
+    const el=$('cross');
+    if(history.length-1===lastHist) return;
+    el.innerHTML='';
+    for(const h of history){
+        const uW=h.us_white; let cls='d',sym='½–½';
+        if(h.result==='1-0'){ cls=uW?'w':'l'; sym='1–0'; }
+        else if(h.result==='0-1'){ cls=uW?'l':'w'; sym='0–1'; }
+        const d=document.createElement('div'); d.className='cell '+cls;
+        const tip=document.createElement('span'); tip.className='tip';
+        tip.textContent=`#${h.game} ${usShort} ${uW?'⚪':'⚫'} ${sym}`;
+        d.appendChild(tip); el.appendChild(d);
+    }
+    lastHist=history.length-1;
+}
+
+function renderMoves(moves){
+    const el=$('moves'); el.innerHTML='';
+    for(let i=0;i<moves.length;i+=2){
+        const num=document.createElement('span'); num.className='num'; num.textContent=(i/2+1)+'.';
+        el.appendChild(num); el.append(' ');
+        const w=document.createElement('span'); w.className='mv'; w.textContent=moves[i]||''; el.appendChild(w);
+        if(moves[i+1]){ const bl=document.createElement('span'); bl.className='mv'; bl.textContent=moves[i+1]; el.appendChild(bl); }
+        el.appendChild(document.createElement('br'));
+    }
+    el.scrollTop=el.scrollHeight;
+}
+
+async function poll(){
+    try{
+        const r=await fetch('match_state.json?t='+Date.now(),{cache:'no-store'});
+        if(!r.ok) throw 0;
+        const s=await r.json();
+
+        const usS=s.us_short||'US', opS=s.opp_short||'OPP';
+        const usN=s.us_name||usS, opN=s.opp_name||opS;
+        boardFlip = !s.us_white;   // наша сторона снизу
+
+        $('lav').textContent=usS[0]; $('rav').textContent=opS[0];
+        $('lname').textContent=usN; $('rname').textContent=opN;
+        $('round').textContent=`партия ${s.game_idx} / ${s.games_total}`;
+
+        const W=s.us_wins, D=s.us_draws, L=s.us_losses, n=W+D+L;
+        $('sc-us').textContent=W; $('sc-d').textContent=D; $('sc-opp').textContent=L;
+        $('lg-w').textContent='W '+W; $('lg-d').textContent='D '+D; $('lg-l').textContent='L '+L;
+
+        if(n>0){
+            const sc=(W+0.5*D)/n;
+            const v=(W*(1-sc)**2 + D*(0.5-sc)**2 + L*sc*sc)/n;
+            const se=Math.sqrt(v/Math.max(1,n));
+            const e=eloOf(sc), lo=eloOf(sc-1.96*se), hi=eloOf(sc+1.96*se);
+            const eel=$('elo'); eel.textContent=(e>=0?'+':'')+e.toFixed(0)+' Эло';
+            eel.className='elo-big '+(e>=0?'pos':'neg');
+            $('elo-ci').textContent=`95% CI: ${lo>=0?'+':''}${lo.toFixed(0)} … ${hi>=0?'+':''}${hi.toFixed(0)}  ·  ${usS} над ${opS}`;
+            $('st-score').textContent=`${(sc*100).toFixed(1)}%  (${n} партий)`;
+            const los = (W+L)? 0.5*(1+erf((W-L)/Math.sqrt(2*(W+L)))) : 0.5;
+            $('st-los').textContent=(los*100).toFixed(1)+'%';
+            $('bw').style.width=(W/n*100)+'%'; $('bd').style.width=(D/n*100)+'%'; $('bl').style.width=(L/n*100)+'%';
+        }
+
+        const usMs=s.us_movetime_ms, opMs=s.opp_movetime_ms;
+        $('st-tc').textContent = (usMs&&opMs&&usMs!==opMs) ? `${usS} ${usMs} / ${opS} ${opMs} мс` : `${usMs||opMs||s.movetime_ms||'?'} мс/ход`;
+
+        // анимируем только при РЕАЛЬНОЙ смене хода (не на каждом опросе) →
+        // максимум одна короткая анимация на ход, не копится при 300мс
+        const moveChanged = !!(s.last_move && s.last_move !== prevLM);
+        renderBoard(s, moveChanged);
+        prevLM = s.last_move;
+        renderCross(s.history||[], usS);
+        renderMoves(s.moves||[]);
+
+        const done = s.status==='finished';
+        $('dot').className='dot '+(done?'done':'live');
+        $('status').textContent = done ? `Матч завершён · ${n} партий` : `Идёт партия ${s.game_idx}…`;
+    }catch(e){
+        $('dot').className='dot'; $('status').textContent='Ожидание матча… (запусти ab_match.py / gauntlet)';
     }
 }
-
-function eloDiff(score) {
-    const s = Math.max(0.001, Math.min(0.999, score));
-    return -400 * Math.log10(1 / s - 1);
-}
-
-let lastHistoryLen = 0;
-
-async function poll() {
-    try {
-        const r = await fetch('match_state.json?t=' + Date.now(), { cache: 'no-store' });
-        if (!r.ok) throw new Error('http ' + r.status);
-        const s = await r.json();
-        statusEl.textContent = s.status === 'finished' ? 'Матч завершён.' : 'Матч идёт…';
-
-        const usShort = s.us_short || 'US';
-        const oppShort = s.opp_short || 'OPP';
-        const usName = s.us_name || usShort;
-        const oppName = s.opp_name || oppShort;
-        const usWhite = !!s.us_white;
-
-        document.getElementById('title').textContent =
-            `🤖 ${usShort} vs ${oppShort}`;
-
-        // Badges/имена для белых/чёрных в зависимости от того кто кем играет.
-        const whiteBadge = document.getElementById('white-badge');
-        const blackBadge = document.getElementById('black-badge');
-        whiteBadge.textContent = usWhite ? usShort : oppShort;
-        whiteBadge.className = 'badge ' + (usWhite ? 'us' : 'opp');
-        blackBadge.textContent = usWhite ? oppShort : usShort;
-        blackBadge.className = 'badge ' + (usWhite ? 'opp' : 'us');
-        document.getElementById('white-name').textContent = usWhite ? usName : oppName;
-        document.getElementById('black-name').textContent = usWhite ? oppName : usName;
-
-        document.getElementById('game-idx').textContent = s.game_idx;
-        document.getElementById('games-total').textContent = s.games_total;
-        // movetime: симметрично или раздельно
-        const usMs = s.us_movetime_ms, oppMs = s.opp_movetime_ms;
-        let mtLabel;
-        if (usMs && oppMs && usMs !== oppMs) {
-            mtLabel = `${usShort}=${usMs}мс  ${oppShort}=${oppMs}мс`;
-        } else {
-            mtLabel = `${usMs || oppMs || s.movetime_ms || '?'}мс/ход`;
-        }
-        document.getElementById('movetime').textContent = mtLabel;
-        document.getElementById('us-label-1').textContent = usShort;
-        document.getElementById('us-score').textContent =
-            `+${s.us_wins} =${s.us_draws} −${s.us_losses}`;
-        const n = s.us_wins + s.us_draws + s.us_losses;
-        if (n > 0) {
-            const score = (s.us_wins + 0.5 * s.us_draws) / n;
-            const diff = eloDiff(score);
-            document.getElementById('elo-est').textContent =
-                `${usShort} ${diff >= 0 ? '+' : ''}${diff.toFixed(0)} Эло над ${oppShort}`;
-            document.getElementById('bar-w').style.width = (s.us_wins / n * 100) + '%';
-            document.getElementById('bar-d').style.width = (s.us_draws / n * 100) + '%';
-            document.getElementById('bar-l').style.width = (s.us_losses / n * 100) + '%';
-        }
-
-        render(s);
-
-        if (s.history.length > lastHistoryLen) {
-            for (let i = lastHistoryLen; i < s.history.length; i++) {
-                const h = s.history[i];
-                const uW = h.us_white;
-                const res = h.result;
-                let cls = 'draw', sym = '½–½';
-                if (res === '1-0') { cls = uW ? 'win' : 'loss'; sym = '1–0'; }
-                else if (res === '0-1') { cls = uW ? 'loss' : 'win'; sym = '0–1'; }
-                const div = document.createElement('div');
-                div.className = cls;
-                div.textContent = `[${h.game}] ${usShort} ${uW ? '⚪' : '⚫'}  ${sym}`;
-                logEl.appendChild(div);
-            }
-            lastHistoryLen = s.history.length;
-            logEl.scrollTop = logEl.scrollHeight;
-        }
-    } catch (e) {
-        statusEl.textContent = 'Ожидание матча…';
-    }
-}
-
-setInterval(poll, 200);
-poll();
+setInterval(poll,250); poll();
 </script>
 </body>
 </html>
