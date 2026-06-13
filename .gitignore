@@ -95,3 +95,4 @@ engine-next/*.hkp.d
 engine_sc1_bin
 run_sc1_chain.sh
 sprt.pgn
+engine_packbase_bin

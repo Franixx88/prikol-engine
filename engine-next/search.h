@@ -38,6 +38,7 @@ struct ThreadData {
     int history_h[16][64];
     Move counter_moves[64][64];
     Move prev_move_stack[256];
+    int eval_stack[256];           // статическая оценка по ply (improving-эвристика)
     int root_history_size = 0;
 
     // Результат потока (главный определяет ответ движка).

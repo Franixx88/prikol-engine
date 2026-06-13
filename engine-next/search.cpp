@@ -16,6 +16,7 @@ static void td_init_tables(ThreadData& td) {
     std::memset(td.history_h, 0, sizeof(td.history_h));
     for (int i = 0; i < 64; ++i) for (int j = 0; j < 64; ++j) td.counter_moves[i][j] = Move{};
     for (int i = 0; i < 256; ++i) td.prev_move_stack[i] = Move{};
+    for (int i = 0; i < 256; ++i) td.eval_stack[i] = 0;
 }
 
 Searcher::Searcher() : tt(TT_DEFAULT_ENTRIES) {
@@ -233,10 +234,15 @@ int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, M
         if (tt_eval != EVAL_NONE) { static_eval = tt_eval; have_eval = true; }
         else { static_eval = evaluate(p); have_eval = true; }
     }
+    td.eval_stack[ply] = have_eval ? static_eval : (int)EVAL_NONE;
+    // improving: статическая оценка выросла относительно позиции 2 полухода назад
+    // → ситуация улучшается, можно агрессивнее отсекать (меньше маржи / больше LMR).
+    bool improving = (!in_check && ply >= 2 && td.eval_stack[ply - 2] != (int)EVAL_NONE
+                      && static_eval > td.eval_stack[ply - 2]);
 
-    // Reverse futility pruning
+    // Reverse futility pruning (маржа меньше когда improving)
     if (!pv_node && !in_check && ply > 0 && depth <= 6) {
-        int margin = 85 * depth;
+        int margin = (improving ? 70 : 90) * depth;
         if (static_eval - margin >= beta) return static_eval - margin;
     }
 
@@ -319,6 +325,10 @@ int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, M
             if (tried_quiet_n < 64) tried_quiets[tried_quiet_n++] = m;
         }
 
+        // История хода (для history-informed LMR) — берём ДО make_move.
+        int move_hist = 0;
+        if (is_quiet) { Piece mpc = p.board[m.from()]; move_hist = td.history_h[mpc][m.to()]; }
+
         td.prev_move_stack[ply] = m;
         p.make_move(m);
         int score;
@@ -331,6 +341,9 @@ int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, M
             int R = 1 + (legal >= 4 ? 1 : 0)
                       + (legal >= 12 ? 1 : 0)
                       + (depth >= 7 ? 1 : 0);
+            if (!improving) R += 1;                     // не улучшаемся → режем сильнее
+            R -= std::clamp(move_hist / 6000, -2, 2);   // хорошая история → режем меньше
+            if (R < 1) R = 1;
             if (R >= new_depth) R = new_depth - 1;
             score = -negamax(td, new_depth - R, ply + 1, -alpha - 1, -alpha);
             if (score > alpha)
