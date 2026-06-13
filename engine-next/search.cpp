@@ -17,6 +17,16 @@ static void td_init_tables(ThreadData& td) {
     for (int i = 0; i < 64; ++i) for (int j = 0; j < 64; ++j) td.counter_moves[i][j] = Move{};
     for (int i = 0; i < 256; ++i) td.prev_move_stack[i] = Move{};
     for (int i = 0; i < 256; ++i) td.eval_stack[i] = 0;
+    for (int i = 0; i < 256; ++i) td.cont_idx_stack[i] = -1;
+}
+
+// Обновление истории (history/continuation) с насыщением: тянет к ±HIST_MAX,
+// большие значения растут медленнее (gravity). e — int16-ячейка.
+static inline void hist_update(int16_t& e, int bonus) {
+    const int HIST_MAX = 16000;
+    int v = (int)e + bonus - (int)e * std::abs(bonus) / HIST_MAX;
+    if (v > HIST_MAX) v = HIST_MAX; else if (v < -HIST_MAX) v = -HIST_MAX;
+    e = (int16_t)v;
 }
 
 Searcher::Searcher() : tt(TT_DEFAULT_ENTRIES) {
@@ -126,7 +136,11 @@ void Searcher::score_moves(ThreadData& td, MoveList& moves, const Move& tt_move,
         else if (!counter.is_null() && m == counter) m.score = 380000;
         else {
             Piece pc = p.board[m.from()];
-            m.score = std::min(370000, td.history_h[pc][m.to()]);
+            int h = td.history_h[pc][m.to()];
+            int prev1 = (ply >= 1) ? td.cont_idx_stack[ply - 1] : -1;
+            if (prev1 >= 0)
+                h += cont_pool[td.id]->v[prev1][(int)pc * 64 + m.to()];
+            m.score = std::min(370000, h);
         }
     }
 }
@@ -252,6 +266,7 @@ int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, M
         int R = 3 + depth / 3 + std::min((static_eval - beta) / 200, 3);
         p.make_null_move();
         td.prev_move_stack[ply] = Move{};
+        td.cont_idx_stack[ply] = -1;        // у null-хода нет piece-to контекста
         int null_score = -negamax(td, depth - 1 - R, ply + 1, -beta, -beta + 1);
         p.unmake_null_move();
         if (td.stopped) return 0;
@@ -330,6 +345,7 @@ int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, M
         if (is_quiet) { Piece mpc = p.board[m.from()]; move_hist = td.history_h[mpc][m.to()]; }
 
         td.prev_move_stack[ply] = m;
+        td.cont_idx_stack[ply] = (int)p.board[m.from()] * 64 + m.to();  // ДО make_move
         p.make_move(m);
         int score;
         bool gives_check = p.in_check();
@@ -375,12 +391,19 @@ int Searcher::negamax(ThreadData& td, int depth, int ply, int alpha, int beta, M
                         Piece pc = p.board[m.from()];
                         int& h = td.history_h[pc][m.to()];
                         h += bonus - h * std::abs(bonus) / HIST_MAX;
+                        // Continuation history (1-ply): тот же бонус в контексте предыдущего хода.
+                        int prev1 = (ply >= 1) ? td.cont_idx_stack[ply - 1] : -1;
+                        ContHist* ch = cont_pool[td.id].get();
+                        if (prev1 >= 0)
+                            hist_update(ch->v[prev1][(int)pc * 64 + m.to()], bonus);
                         // Malus тем тихим ходам, которые мы пробовали, но не дали отсечения.
                         for (int j = 0; j < tried_quiet_n - 1; ++j) {
                             const Move& qm = tried_quiets[j];
                             Piece qp = p.board[qm.from()];
                             int& qh = td.history_h[qp][qm.to()];
                             qh += -bonus - qh * std::abs(bonus) / HIST_MAX;
+                            if (prev1 >= 0)
+                                hist_update(ch->v[prev1][(int)qp * 64 + qm.to()], -bonus);
                         }
                         if (ply > 0) {
                             const Move& prev = td.prev_move_stack[ply - 1];
@@ -517,6 +540,9 @@ SearchResult Searcher::search(Position& p, const SearchLimits& lim) {
     for (int pc = 0; pc < 16; ++pc) for (int s = 0; s < 64; ++s) main_td.history_h[pc][s] /= 2;
 
     int N = (num_threads < 1) ? 1 : num_threads;
+    // Пул continuation history: по одному на поток (индекс td.id). Аллоцируем
+    // лениво и НЕ пересоздаём — персистит между ходами (как history_h).
+    while ((int)cont_pool.size() < N) cont_pool.push_back(std::make_unique<ContHist>());
 
     // Хелперы — копии главного (та же позиция/history/counter на старте), но со
     // своим id и своим счётчиком узлов. Их изменения в обратку не пишутся.

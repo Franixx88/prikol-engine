@@ -5,6 +5,7 @@
 #include <chrono>
 #include <vector>
 #include <thread>
+#include <memory>
 
 namespace chess {
 
@@ -39,6 +40,7 @@ struct ThreadData {
     Move counter_moves[64][64];
     Move prev_move_stack[256];
     int eval_stack[256];           // статическая оценка по ply (improving-эвристика)
+    int cont_idx_stack[256];       // piece-to (piece*64+to) сделанного хода по ply
     int root_history_size = 0;
 
     // Результат потока (главный определяет ответ движка).
@@ -76,6 +78,12 @@ private:
     // — стандартный приём Lazy SMP; торн-рид даёт лишь субоптимальный порядок
     // ходов, исполняются только легальные ходы из генератора). ===
     std::vector<TTEntry> tt;
+    // Continuation history (1-ply): score хода (piece-to) в контексте предыдущего
+    // хода (piece-to). Хранится в пуле по одному на поток (индекс td.id), вне
+    // ThreadData — чтобы не копировать 2МБ при создании хелперов. Персистит между
+    // ходами (как history), клампится формулой обновления.
+    struct ContHist { int16_t v[1024][1024]; };  // [prev piece*64+to][cur piece*64+to]
+    std::vector<std::unique_ptr<ContHist>> cont_pool;
     static constexpr int TT_DEFAULT_ENTRIES = 1 << 21; // ~2M записей (~48МБ)
     size_t tt_mask = TT_DEFAULT_ENTRIES - 1;
     uint8_t tt_age = 0;
