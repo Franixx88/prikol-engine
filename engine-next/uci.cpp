@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <chrono>
+#include <algorithm>
 
 using namespace chess;
 
@@ -147,22 +148,50 @@ int main(int argc, char** argv) {
             }
         } else if (token == "go") {
             SearchLimits lim;
-            lim.max_time_ms = 2000;
             std::string sub;
-            int wtime = -1, btime = -1, winc = 0, binc = 0, movetime = -1, depth = -1;
+            int wtime = -1, btime = -1, winc = 0, binc = 0, movetime = -1, depth = -1, movestogo = 0;
             while (is >> sub) {
                 if (sub == "wtime") is >> wtime;
                 else if (sub == "btime") is >> btime;
                 else if (sub == "winc") is >> winc;
                 else if (sub == "binc") is >> binc;
                 else if (sub == "movetime") is >> movetime;
+                else if (sub == "movestogo") is >> movestogo;
                 else if (sub == "depth") is >> depth;
                 else if (sub == "infinite") lim.infinite = true;
             }
-            if (movetime > 0) lim.max_time_ms = movetime;
-            else if (pos.stm == WHITE && wtime > 0) lim.max_time_ms = wtime / 25 + winc * 3 / 4;
-            else if (pos.stm == BLACK && btime > 0) lim.max_time_ms = btime / 25 + binc * 3 / 4;
-            if (depth > 0) { lim.max_depth = depth; lim.max_time_ms = 600000; }
+            // Тайм-менеджмент: вычисляем МЯГКИЙ (оптимум, между итерациями) и
+            // ЖЁСТКИЙ (максимум, прерывание в time_up) бюджеты.
+            const int64_t OVERHEAD = 30;  // запас на задержку GUI/процесса
+            if (lim.infinite) {
+                lim.max_time_ms = 0; lim.soft_time_ms = 0;
+            } else if (depth > 0) {
+                lim.max_depth = depth; lim.max_time_ms = 3600000; lim.soft_time_ms = 0;
+            } else if (movetime > 0) {
+                lim.max_time_ms = std::max<int64_t>(1, movetime - OVERHEAD);
+                lim.soft_time_ms = lim.max_time_ms;
+            } else {
+                int64_t t   = (pos.stm == WHITE) ? wtime : btime;
+                int64_t inc = (pos.stm == WHITE) ? winc : binc;
+                if (t < 0) {                       // часов нет — дефолт 2с
+                    lim.max_time_ms = 2000; lim.soft_time_ms = 2000;
+                } else {
+                    int64_t soft, hard;
+                    if (movestogo > 0) {           // до контроля movestogo ходов
+                        soft = t / movestogo + inc * 3 / 4;
+                        hard = std::min<int64_t>(t * 7 / 10, soft * 5);
+                    } else {                       // sudden death + инкремент
+                        soft = t / 20 + inc * 3 / 4;
+                        hard = std::min<int64_t>(t * 2 / 5, soft * 6);
+                    }
+                    int64_t avail = std::max<int64_t>(1, t - OVERHEAD);
+                    soft = std::min(soft, avail);
+                    hard = std::min(hard, avail);
+                    if (soft > hard) soft = hard;
+                    lim.soft_time_ms = std::max<int64_t>(1, soft);
+                    lim.max_time_ms  = std::max<int64_t>(1, hard);
+                }
+            }
             SearchResult res = searcher.search(pos, lim);
             std::cout << "bestmove " << move_to_uci(res.best) << std::endl;
         } else if (token == "stop") {

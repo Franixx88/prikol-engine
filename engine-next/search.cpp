@@ -431,6 +431,7 @@ void Searcher::iterative_deepening(ThreadData& td, bool is_main) {
             }
         }
         if (td.stopped) break;
+        int score_drop = (depth > 1) ? (prev_score - score) : 0;  // >0 = стало хуже
         prev_score = score;
         td.best_score = score;
         td.completed_depth = depth;
@@ -455,9 +456,18 @@ void Searcher::iterative_deepening(ThreadData& td, bool is_main) {
             std::cout << " pv " << move_to_uci(td.best_move) << std::endl;
 
             if (score > MATE_SCORE - 100 || score < -MATE_SCORE + 100) break;
-            if (!limits.infinite && time_budget_ms > 0) {
-                int factor = stable_iter >= 3 ? 1 : 2;
-                if (elapsed * factor > time_budget_ms) break;
+            // Мягкий лимит, масштабируемый нестабильностью: ход только что
+            // сменился → думаем дольше (позиция критична); долго стабилен →
+            // экономим; оценка просела → ищем спасение. Жёсткий предел всё
+            // равно прерывает мид-итерацию через time_up().
+            if (!limits.infinite && limits.soft_time_ms > 0) {
+                double f = 1.0;
+                if (depth >= 5 && stable_iter == 0) f *= 1.6;
+                else if (stable_iter >= 4) f *= 0.6;
+                if (score_drop >= 30) f *= 1.3;
+                int64_t eff = (int64_t)(limits.soft_time_ms * f);
+                if (time_budget_ms > 0 && eff > time_budget_ms) eff = time_budget_ms;
+                if (elapsed >= eff) break;
             }
         } else {
             if (score > MATE_SCORE - 100 || score < -MATE_SCORE + 100) break;

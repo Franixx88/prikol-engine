@@ -10,7 +10,9 @@ namespace chess {
 
 struct SearchLimits {
     int max_depth = 64;
-    int64_t max_time_ms = 2000;
+    int64_t max_time_ms = 2000;   // ЖЁСТКИЙ предел: прерывает поиск в time_up()
+    int64_t soft_time_ms = 0;     // МЯГКИЙ (оптимум): проверяется МЕЖДУ итерациями,
+                                  // масштабируется нестабильностью; 0 = не задан
     bool infinite = false;
 };
 
